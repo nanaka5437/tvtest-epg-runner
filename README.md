@@ -39,7 +39,7 @@ Channel selection needs `/epgcapturech` and `/epgcapturereport`; the report is
 how the runner learns which channels a capture actually finished, and how long
 each one took. Requires a TVTest build with those, the cancel event and
 `/epgcapturetimeout`, i.e.
-[nanamitm/TVTest](https://github.com/nanamitm/TVTest) `develop` at
+[nanaka5437/TVTest](https://github.com/nanaka5437/TVTest) `develop` at
 `Add ways to cancel command-line EPG capture` or later.
 
 ## Without Home Assistant
@@ -57,7 +57,7 @@ copied, so both run the same code. Clone with `--recursive`, or run
 ## Install
 
 ```
-git clone --recursive https://github.com/nanamitm/tvtest-epg-runner
+git clone --recursive https://github.com/nanaka5437/tvtest-epg-runner
 pip install -r requirements.txt   # PySide6 と requests
 copy config.example.toml %APPDATA%\TVTestEpgRunner\config.toml
 notepad %APPDATA%\TVTestEpgRunner\config.toml
