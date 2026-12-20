@@ -116,10 +116,14 @@ def post_close(pid):
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_TERMINATE = 0x0001
 SYNCHRONIZE = 0x00100000
-STILL_ACTIVE = 259
+WAIT_OBJECT_0 = 0x00000000
+WAIT_TIMEOUT = 0x00000102
+WAIT_FAILED = 0xFFFFFFFF
 
 _kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 _kernel32.OpenProcess.restype = wintypes.HANDLE
+_kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+_kernel32.WaitForSingleObject.restype = wintypes.DWORD
 _kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
 _kernel32.GetExitCodeProcess.restype = wintypes.BOOL
 _kernel32.QueryFullProcessImageNameW.argtypes = (
@@ -158,21 +162,33 @@ class AttachedProcess:
     def poll(self):
         if self.returncode is not None:
             return self.returncode
+        if not self._handle:
+            return None
+        wait = _kernel32.WaitForSingleObject(self._handle, 0)
+        if wait == WAIT_TIMEOUT:
+            return None
+        if wait == WAIT_FAILED:
+            raise ctypes.WinError(ctypes.get_last_error())
         code = wintypes.DWORD()
         if not _kernel32.GetExitCodeProcess(self._handle, ctypes.byref(code)):
             raise ctypes.WinError(ctypes.get_last_error())
-        if code.value == STILL_ACTIVE:
-            return None
         self.returncode = code.value
         return self.returncode
 
     def kill(self):
-        _kernel32.TerminateProcess(self._handle, 1)
+        if not self._handle:
+            return
+        if not _kernel32.TerminateProcess(self._handle, 1):
+            error = ctypes.get_last_error()
+            if self.poll() is None:
+                raise ctypes.WinError(error)
 
     def close(self):
-        if self._handle:
-            _kernel32.CloseHandle(self._handle)
+        handle = getattr(self, "_handle", None)
+        if handle:
             self._handle = None
+            if _kernel32 is not None:
+                _kernel32.CloseHandle(handle)
 
     def __del__(self):
         self.close()
