@@ -305,6 +305,40 @@ class SchedulerRegressionTest(unittest.TestCase):
             self.assertEqual(notifier.fetch_service_times(), {})
         self.assertFalse(notifier._warned)
 
+    def _round_interrupted_while_planning(self, action):
+        self.config.drivers = [DriverConfig('A.dll'), DriverConfig('B.dll')]
+        self.config.edcb.enabled = True
+        self.config.priority.enabled = False     # .ch2 が無くてもジョブを作らせる
+
+        def free_window(*_args, **_kwargs):
+            self.assertTrue(self.scheduler.running)
+            action()
+            return None, None
+
+        self.scheduler.free_window = Mock(side_effect=free_window)
+        with patch('tvtest_epg_runner.capture.subprocess.Popen') as popen:
+            results = self.scheduler.run_round()
+        popen.assert_not_called()
+        self.assertEqual(sorted(r.driver for r in results), ['A.dll', 'B.dll'])
+        self.assertTrue(all(r.cancelled for r in results))
+        self.assertFalse(self.scheduler.running)
+
+    def test_cancel_while_planning_never_launches_tvtest(self):
+        self._round_interrupted_while_planning(self.scheduler.cancel_current)
+
+    def test_stop_while_planning_never_launches_tvtest(self):
+        self._round_interrupted_while_planning(self.scheduler.stop)
+
+    def test_cancel_does_not_carry_over_to_the_next_round(self):
+        self._round_interrupted_while_planning(self.scheduler.cancel_current)
+        self.scheduler.cancel_current()     # 待機中の中止は何も残さない
+        now = datetime.now()
+        self.scheduler.free_window = Mock(return_value=(None, None))
+        done = capture.CaptureResult('A.dll', now, now, 0, 60)
+        with patch.object(capture.CaptureRunner, 'run', return_value=done) as run:
+            self.scheduler.run_round(['A.dll'])
+        run.assert_called_once()
+
 
 class ServerStartupTest(unittest.TestCase):
     def test_second_port_failure_closes_unstarted_server(self):

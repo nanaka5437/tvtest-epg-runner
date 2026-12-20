@@ -85,6 +85,7 @@ class Scheduler:
         self._runners = []
         self._adoptable = []
         self._pending_config = None
+        self._cancel = threading.Event()
         self._lock = threading.Lock()
         self._edcb_lock = threading.Lock()
         self._edcb_cache = None
@@ -192,8 +193,23 @@ class Scheduler:
         self._wake.set()
 
     def cancel_current(self):
+        with self._lock:
+            # 計画中はまだ中止する相手がいないので、起動する前に見る印を残す
+            if self.busy:
+                self._cancel.set()
         for runner in list(self._runners):
             runner.request_cancel()
+
+    def _cancelled(self):
+        return self._cancel.is_set() or self._quit.is_set()
+
+    @staticmethod
+    def _cancelled_result(driver, timeout=0):
+        now = datetime.now()
+        reason = "手動で中止しました"
+        return CaptureResult(
+            driver=driver, started=now, finished=now, exit_code=None,
+            timeout=timeout, cancelled=True, cancel_reason=reason, detail=reason)
 
     @property
     def running(self):
@@ -259,12 +275,17 @@ class Scheduler:
             "定期実行" if scheduled else "手動実行", len(drivers),
         )
 
-        self.busy = True
+        with self._lock:
+            self._cancel.clear()
+            self.busy = True
         try:
             freshness = self._addon_freshness()
             jobs = []
             results = []
             for driver in drivers:
+                if self._cancelled():
+                    results.append(self._cancelled_result(driver.name))
+                    continue
                 planned, skipped = self._plan(driver, freshness)
                 if skipped is not None:
                     results.append(skipped)
@@ -309,6 +330,10 @@ class Scheduler:
         return results
 
     def _run_job(self, job):
+        # _runners に載せた後で見るので、中止はここか runner のどちらかに必ず届く
+        if self._cancelled():
+            logger.info("%s は中止されたため起動しません。", job.label)
+            return self._cancelled_result(job.driver.name, job.timeout)
         self._activate(job.label)
         try:
             request = CaptureRequest(
