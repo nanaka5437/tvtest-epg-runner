@@ -42,9 +42,14 @@ class DurationTest(unittest.TestCase):
 
     def test_rejects_nonsense(self):
         # 列を間違えてチャンネル指定を書いた場合に、数字だけ拾わせない
-        for text in ("2:*,3:*", "2:9-1", "abc", "40x"):
+        for text in ("2:*,3:*", "2:9-1", "abc", "40x", "1" * 40 + "x"):
             with self.assertRaises(ValueError, msg=text):
                 parse_duration(text)
+
+    def test_rejects_bool_negative_and_non_finite(self):
+        for bad in (True, False, -1, -0.5, float("inf"), float("nan")):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                parse_duration(bad)
 
     def test_empty_falls_back(self):
         self.assertEqual(parse_duration("", 7), 7)
@@ -343,6 +348,43 @@ class ConfigTest(unittest.TestCase):
             config_module.save(self.values(times=[], every=""), self.path)
         # 保存に失敗しても、元の設定はそのまま残っている
         self.assertEqual(open(self.path, encoding="utf-8").read(), good)
+
+    def test_invalid_duration_and_fields_raise_config_error(self):
+        # 不正な期間やポート重複・ログレベルが ConfigError として報告されること
+        with self.assertRaises(config_module.ConfigError):
+            config_module.save(self.values(times=[], every="40x"), self.path)
+        with self.assertRaises(config_module.ConfigError):
+            bad_server = dict(self.values()["server"], api_port=8077, ui_port=8077)
+            config_module.save(self.values(server=bad_server), self.path)
+        with self.assertRaises(config_module.ConfigError):
+            config_module.save(self.values(log_level="BASIC_FORMAT"), self.path)
+        self.assertFalse(os.path.exists(self.path + ".new"))
+
+    def test_control_chars_and_newlines_round_trip(self):
+        # 改行や制御文字・シングルクォートを含む文字列が壊れずに往復できること
+        token = "line1\nline2\r'quoted'\\end\x07"
+        server = dict(self.values()["server"], token=token)
+        saved = config_module.save(self.values(server=server), self.path)
+        self.assertEqual(saved.server.token, token)
+
+    def test_settings_that_used_to_load_still_load(self):
+        # 検証を厳しくしても、これまで動いていた設定で起動できなくならないこと
+        server = dict(self.values()["server"], enabled=False,
+                      api_port=8077, ui_port=8077, retention_days=0)
+        values = self.values(server=server, log_level="WARN")
+        values["drivers"][0]["instances"] = 0
+        saved = config_module.save(values, self.path)
+        self.assertEqual(saved.server.retention_days, 0)
+        self.assertEqual(saved.log_level, "WARNING")
+        self.assertEqual(saved.drivers[0].instances, 1)
+
+    def test_zero_interval_means_unset(self):
+        with open(self.path, "w", encoding="utf-8") as file:
+            file.write(f"[tvtest]\nexe = '{self.exe}'\n[[driver]]\nname = 'A.dll'\n"
+                       "[schedule]\ntimes = ['04:30']\nevery = '0'\n")
+        loaded = config_module.load(self.path)
+        self.assertFalse(loaded.every)
+        self.assertEqual(len(loaded.times), 1)
 
 
 if __name__ == "__main__":

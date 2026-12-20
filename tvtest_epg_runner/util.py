@@ -2,9 +2,29 @@
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 from datetime import timedelta
+
+_WIN_ARGS_FUNCS = None
+
+
+def _win_args_funcs():
+    global _WIN_ARGS_FUNCS
+    if _WIN_ARGS_FUNCS is None:
+        import ctypes
+        from ctypes import wintypes
+
+        shell32 = ctypes.WinDLL('shell32', use_last_error=True)
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        shell32.CommandLineToArgvW.argtypes = (wintypes.LPCWSTR,
+                                             ctypes.POINTER(ctypes.c_int))
+        shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
+        kernel32.LocalFree.argtypes = (wintypes.HLOCAL,)
+        kernel32.LocalFree.restype = wintypes.HLOCAL
+        _WIN_ARGS_FUNCS = (ctypes, wintypes, shell32, kernel32)
+    return _WIN_ARGS_FUNCS
 
 
 def format_arguments(arguments):
@@ -14,16 +34,7 @@ def format_arguments(arguments):
 
 def parse_arguments(text):
     """Read Windows quoting without treating path backslashes as escapes."""
-    import ctypes
-    from ctypes import wintypes
-
-    shell32 = ctypes.WinDLL('shell32', use_last_error=True)
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    shell32.CommandLineToArgvW.argtypes = (wintypes.LPCWSTR,
-                                         ctypes.POINTER(ctypes.c_int))
-    shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
-    kernel32.LocalFree.argtypes = (wintypes.HLOCAL,)
-    kernel32.LocalFree.restype = wintypes.HLOCAL
+    ctypes, wintypes, shell32, kernel32 = _win_args_funcs()
     count = ctypes.c_int()
     # argv[0] follows different quoting rules; prepend a disposable name.
     argv = shell32.CommandLineToArgvW('runner ' + text, ctypes.byref(count))
@@ -35,7 +46,10 @@ def parse_arguments(text):
         kernel32.LocalFree(ctypes.cast(argv, wintypes.HLOCAL))
 
 _DURATION_RE = re.compile(r"(\d+)\s*([hms]?)", re.IGNORECASE)
-_DURATION_FULL_RE = re.compile(r"(?:\s*\d+\s*[hms]?\s*)+", re.IGNORECASE)
+_DURATION_FULL_RE = re.compile(
+    r"\s*(?:\d+\s*[hms](?:\s*\d+\s*[hms])*(?:\s*\d+)?|\d+)\s*",
+    re.IGNORECASE,
+)
 
 
 def parse_duration(value, default=None):
@@ -45,7 +59,11 @@ def parse_duration(value, default=None):
     """
     if value is None:
         return default
+    if isinstance(value, bool):
+        raise ValueError(f"時間の指定を解釈できません: {value!r}")
     if isinstance(value, (int, float)):
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"時間の指定を解釈できません: {value!r}")
         return int(value)
 
     text = str(value).strip()
