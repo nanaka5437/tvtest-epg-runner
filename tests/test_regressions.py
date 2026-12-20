@@ -231,3 +231,93 @@ class ServerStartupTest(unittest.TestCase):
             api.shutdown.assert_not_called()
             api.server_close.assert_called_once()
             self.assertFalse(server.running)
+
+
+class CaptureRunnerTest(unittest.TestCase):
+    def test_pre_launch_cancel_skips_spawning_tvtest(self):
+        from tvtest_epg_runner.capture import CaptureRequest, CaptureRunner
+
+        runner = CaptureRunner(poll=30)
+        runner.request_cancel()
+        request = CaptureRequest(driver="BonDriver_Test.dll", timeout=60, exe="TVTest.exe")
+        with patch("tvtest_epg_runner.capture.subprocess.Popen") as popen:
+            result = runner.run(request)
+        popen.assert_not_called()
+        self.assertTrue(result.cancelled)
+        self.assertIsNone(result.exit_code)
+
+    def test_cancel_wakes_monitor_without_waiting_full_poll(self):
+        import threading
+        import time
+        from tvtest_epg_runner.capture import CaptureRequest, CaptureRunner
+
+        class FakeProcess:
+            pid = 12345
+            returncode = None
+            closed = False
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = 1
+
+            def close(self):
+                self.closed = True
+
+        proc = FakeProcess()
+        runner = CaptureRunner(poll=30)
+        request = CaptureRequest(driver="BonDriver_Test.dll", timeout=60, exe="TVTest.exe")
+
+        def trigger_cancel():
+            time.sleep(0.05)
+            runner.request_cancel()
+
+        def fake_abort(process, reason):
+            process.returncode = 3
+
+        thread = threading.Thread(target=trigger_cancel)
+        thread.start()
+        started = time.monotonic()
+        with patch.object(runner, "_abort", side_effect=fake_abort):
+            result = runner._monitor(proc, request, datetime.now())
+        elapsed = time.monotonic() - started
+        thread.join(timeout=2)
+
+        self.assertLess(elapsed, 2.0)
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.exit_code, 3)
+        self.assertTrue(proc.closed)
+
+    def test_abort_handles_signal_and_kill_oserror(self):
+        from tvtest_epg_runner.capture import CaptureRunner
+
+        class StubbornProcess:
+            pid = 99999
+            returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                raise PermissionError("access denied")
+
+        runner = CaptureRunner(poll=1)
+        proc = StubbornProcess()
+        with patch("tvtest_epg_runner.capture.winevent.signal_cancel",
+                   side_effect=PermissionError("denied")), \
+             patch("tvtest_epg_runner.capture.winevent.post_close",
+                   return_value=False):
+            runner._abort(proc, "test")
+
+    def test_corrupt_state_file_is_removed(self):
+        import os
+        from tvtest_epg_runner.capture import CaptureRunner
+
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = os.path.join(directory, "state.json")
+            with open(state_path, "w", encoding="utf-8") as file:
+                file.write("{broken json")
+            runner = CaptureRunner(state_path=state_path)
+            self.assertIsNone(runner.find_adoptable())
+            self.assertFalse(os.path.exists(state_path))

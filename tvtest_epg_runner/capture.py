@@ -33,6 +33,7 @@ EXIT_TEXT = {
 # seconds, and then still has to save and flush before it exits.
 CANCEL_GRACE = 180
 CLOSE_GRACE = 60
+KILL_GRACE = 15
 
 
 @dataclass
@@ -166,6 +167,15 @@ class CaptureRunner:
             )
         logger.debug("起動: %s", " ".join(args))
 
+        if self._stop.is_set():
+            finished = datetime.now()
+            return CaptureResult(
+                driver=request.driver, started=started, finished=finished,
+                exit_code=None, timeout=request.timeout,
+                cancelled=True, cancel_reason="手動で中止しました",
+                detail="手動で中止しました",
+            )
+
         try:
             process = subprocess.Popen(args, cwd=_directory_of(request.exe))
         except OSError as error:
@@ -191,7 +201,7 @@ class CaptureRunner:
             return None
 
         try:
-            process = winevent.AttachedProcess(int(state["pid"]))
+            pid = int(state["pid"])
             request = CaptureRequest(
                 driver=str(state["driver"]),
                 timeout=int(state["timeout"]),
@@ -201,6 +211,7 @@ class CaptureRunner:
                 report_path=str(state.get("report_path", "")),
             )
             started = datetime.fromisoformat(state["started"])
+            process = winevent.AttachedProcess(pid)
         except (KeyError, TypeError, ValueError, LookupError):
             self._clear_state()
             return None
@@ -223,41 +234,67 @@ class CaptureRunner:
         return self._monitor(process, request, started, watchdog, adopted=True)
 
     def _monitor(self, process, request, started, watchdog=None, adopted=False):
-        self._stop.clear()
         with self._lock:
             self._process = process
 
         cancelled = False
         cancel_reason = ""
+        detail = ""
+        exit_code = None
+        next_watchdog = time.monotonic()
+        abort_deadline = None
         try:
             while True:
                 exit_code = process.poll()
                 if exit_code is not None:
                     break
 
-                elapsed = int((datetime.now() - started).total_seconds())
                 reason = None
                 if self._stop.is_set():
                     reason = "手動で中止しました"
-                elif watchdog is not None:
-                    reason = watchdog(elapsed)
+                elif watchdog is not None and not cancelled:
+                    now_mono = time.monotonic()
+                    if now_mono >= next_watchdog:
+                        elapsed = int((datetime.now() - started).total_seconds())
+                        reason = watchdog(elapsed)
+                        next_watchdog = now_mono + max(1, self.poll)
 
                 if reason is not None and not cancelled:
                     cancelled = True
                     cancel_reason = reason
                     self._abort(process, reason)
+                    exit_code = process.poll()
+                    if exit_code is not None:
+                        break
+                    abort_deadline = time.monotonic() + KILL_GRACE
 
-                time.sleep(1 if cancelled else self.poll)
+                if cancelled and abort_deadline is not None:
+                    if time.monotonic() >= abort_deadline:
+                        logger.error(
+                            "TVTest (pid %s) の終了を確認できないため監視を打ち切ります。",
+                            process.pid,
+                        )
+                        detail = "TVTest を終了できませんでした"
+                        break
+                    time.sleep(1)
+                else:
+                    self._stop.wait(timeout=1)
         finally:
             with self._lock:
                 self._process = None
+            if hasattr(process, "close"):
+                try:
+                    process.close()
+                except OSError:
+                    pass
             self._clear_state()
 
         finished = datetime.now()
         result = CaptureResult(
             driver=request.driver, started=started, finished=finished,
-            exit_code=process.returncode, timeout=request.timeout,
+            exit_code=exit_code, timeout=request.timeout,
             cancelled=cancelled, cancel_reason=cancel_reason, adopted=adopted,
+            detail=detail,
             channel_count=request.channel_count,
             report=read_report(request.report_path),
         )
@@ -283,11 +320,17 @@ class CaptureRunner:
             "channel_count": request.channel_count,
             "report_path": request.report_path,
         }
+        temporary = self.state_path + ".new"
         try:
             os.makedirs(os.path.dirname(os.path.abspath(self.state_path)), exist_ok=True)
-            with open(self.state_path, "w", encoding="utf-8") as file:
+            with open(temporary, "w", encoding="utf-8") as file:
                 json.dump(data, file, ensure_ascii=False)
+            os.replace(temporary, self.state_path)
         except OSError as error:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
             logger.warning("実行中の状態を保存できません: %s", error)
 
     def _read_state(self):
@@ -298,7 +341,11 @@ class CaptureRunner:
                 return json.load(file)
         except FileNotFoundError:
             return None
-        except (OSError, ValueError) as error:
+        except ValueError as error:
+            logger.warning("実行中の状態が破損しているため削除します: %s", error)
+            self._clear_state()
+            return None
+        except OSError as error:
             logger.warning("実行中の状態を読めません: %s", error)
             return None
 
@@ -324,7 +371,11 @@ class CaptureRunner:
             if not signaled:
                 # The event only exists once the capture itself has begun, so
                 # keep trying while TVTest is still starting up.
-                signaled = winevent.signal_cancel(process.pid)
+                try:
+                    signaled = winevent.signal_cancel(process.pid)
+                except OSError as error:
+                    logger.warning("中止イベントを送信できません: %s", error)
+                    break
                 if signaled:
                     logger.debug("中止イベントを送信しました。(pid %s)", process.pid)
             time.sleep(1)
@@ -341,7 +392,11 @@ class CaptureRunner:
                 time.sleep(1)
 
         logger.error("TVTest が終了しないため強制終了します。(pid %s)", process.pid)
-        process.kill()
+        try:
+            process.kill()
+        except OSError as error:
+            if process.poll() is None:
+                logger.error("TVTest の強制終了に失敗しました: %s", error)
 
 
 # ランナーが頼りにしている取得オプション
