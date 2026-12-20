@@ -50,19 +50,24 @@ def command():
     return f'"{interpreter_path()}" "{launcher_path()}"'
 
 
-def is_enabled():
-    """True when the logon entry points at this copy of the runner."""
+def _registered_value():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             value, _ = winreg.QueryValueEx(key, VALUE_NAME)
+            return str(value)
     except FileNotFoundError:
-        return False
+        return None
     except OSError as error:
         logger.warning("自動起動の設定を読めません: %s", error)
-        return False
+        return None
 
-    # 別の場所のランナーが登録されている場合も「有効」とは見なす
-    return launcher_path().lower() in str(value).lower()
+
+def is_enabled():
+    """True when the logon entry points at this copy of the runner."""
+    value = _registered_value()
+    if value is None:
+        return False
+    return value.strip().lower() == command().strip().lower()
 
 
 def enable():
@@ -78,16 +83,16 @@ def disable():
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             winreg.DeleteValue(key, VALUE_NAME)
     except FileNotFoundError:
-        return
+        return False
     logger.info("ログオン時の起動をやめました。")
+    return True
 
 
 def apply(enabled):
     """Make the logon entry match ``enabled``; returns True when it changed."""
-    if enabled == is_enabled():
-        return False
     if enabled:
+        if is_enabled():
+            return False
         enable()
-    else:
-        disable()
-    return True
+        return True
+    return disable()

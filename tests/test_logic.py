@@ -87,6 +87,31 @@ class ChannelTest(unittest.TestCase):
                 file.write(data)
             self.assertEqual(len(channels.load_groups(path)), 3, name)
 
+    def test_utf16_bom_stripped_and_japanese_first_char_detected(self):
+        # 1行目がいきなりチャンネル行の UTF-16 BOM 付きでも BOM が局名に混ざらないこと
+        no_header = "ＮＨＫ総合,0,4,1,1,1024,32736,32736,1\nＢＳ日テレ,2,15,141,1,141,4,16592,1\n"
+        bom_path = os.path.join(os.path.dirname(self.path), "BonDriver_BomFirst.ch2")
+        with open(bom_path, "wb") as file:
+            file.write(no_header.encode("utf-16"))
+        groups = channels.load_groups(bom_path)
+        self.assertEqual(groups[0].services[0].name, "ＮＨＫ総合")
+
+        # BOM なし UTF-16 LE で先頭が日本語文字でもエンディアンを取り違えないこと
+        bare_path = os.path.join(os.path.dirname(self.path), "BonDriver_JaBare.ch2")
+        with open(bare_path, "wb") as file:
+            file.write(no_header.encode("utf-16-le"))
+        groups_bare = channels.load_groups(bare_path)
+        self.assertEqual(len(groups_bare), 2)
+        self.assertEqual(groups_bare[0].services[0].name, "ＮＨＫ総合")
+
+    def test_empty_optional_fields_survive(self):
+        path = os.path.join(os.path.dirname(self.path), "BonDriver_Opt.ch2")
+        with open(path, "w", encoding="utf-8") as file:
+            file.write("ＮＨＫ総合,0,4,1,1,,,,1\n")
+        groups = channels.load_groups(path)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0].key, "0:4")
+
     def test_select(self):
         self.assertEqual(len(channels.select(self.groups, "*:*")), 3)
         self.assertEqual([g.key for g in channels.select(self.groups, "2:*")],
@@ -100,8 +125,9 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(len(channels.select(self.groups, spec)), 3)
 
     def test_bad_spec(self):
-        with self.assertRaises(ValueError):
-            channels.parse_spec("2:9-1")
+        for bad in ("2:9-1", "0:5-", "-1:0", "0:-1"):
+            with self.assertRaises(ValueError, msg=bad):
+                channels.parse_spec(bad)
 
 
 class HistoryTest(unittest.TestCase):

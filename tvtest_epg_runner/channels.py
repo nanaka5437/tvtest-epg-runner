@@ -87,10 +87,10 @@ def load_groups(path):
         try:
             space = int(fields[1])
             channel = int(fields[2])
-            service_id = int(fields[5]) if len(fields) > 5 else 0
-            network_id = int(fields[6]) if len(fields) > 6 else 0
-            transport_stream_id = int(fields[7]) if len(fields) > 7 else 0
-            enabled = int(fields[8]) if len(fields) > 8 else 1
+            service_id = _int_field(fields, 5, 0)
+            network_id = _int_field(fields, 6, 0)
+            transport_stream_id = _int_field(fields, 7, 0)
+            enabled = _int_field(fields, 8, 1)
         except ValueError:
             continue
 
@@ -111,15 +111,22 @@ def load_groups(path):
     return [groups[key] for key in sorted(groups)]
 
 
+def _int_field(fields, index, default):
+    if len(fields) <= index:
+        return default
+    text = fields[index].strip()
+    return int(text) if text else default
+
+
 def _read_text(path):
     """Read a .ch2, which TVTest writes as UTF-16, UTF-8 or Shift_JIS."""
     with open(path, "rb") as file:
         data = file.read()
 
     if data.startswith(codecs.BOM_UTF16_LE):
-        return data.decode("utf-16-le")
+        return data[2:].decode("utf-16-le")
     if data.startswith(codecs.BOM_UTF16_BE):
-        return data.decode("utf-16-be")
+        return data[2:].decode("utf-16-be")
     if data.startswith(codecs.BOM_UTF8):
         return data.decode("utf-8-sig")
 
@@ -127,8 +134,8 @@ def _read_text(path):
     # 対象から外れてしまうため。
     head = data[:512]
     if head.count(b"\x00") > len(head) // 4:
-        return data.decode("utf-16-le" if head[1:2] == b"\x00" else "utf-16-be",
-                           errors="replace")
+        encoding = "utf-16-le" if head[1::2].count(0) >= head[0::2].count(0) else "utf-16-be"
+        return data.decode(encoding, errors="replace")
 
     try:
         return data.decode("utf-8")
@@ -147,14 +154,18 @@ def parse_spec(spec):
             continue
         space_text, _, channel_text = item.partition(":")
         space = None if space_text == "*" else int(space_text)
+        if space is not None and space < 0:
+            raise ValueError(f"空間番号が負です: {item}")
         if not channel_text or channel_text == "*":
             rules.append((space, None, None))
             continue
-        first_text, _, last_text = channel_text.partition("-")
+        first_text, dash, last_text = channel_text.partition("-")
+        if dash and not last_text:
+            raise ValueError(f"チャンネルの範囲指定が不完全です: {item}")
         first = int(first_text)
-        last = int(last_text) if last_text else first
-        if last < first:
-            raise ValueError(f"チャンネルの範囲が逆です: {item}")
+        last = int(last_text) if dash else first
+        if first < 0 or last < first:
+            raise ValueError(f"チャンネルの範囲が不正です: {item}")
         rules.append((space, first, last))
     if not rules:
         raise ValueError("チャンネルの指定が空です")
