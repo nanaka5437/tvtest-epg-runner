@@ -108,81 +108,140 @@ def load(path=None):
             raise ConfigError(f"設定ファイルを読めません: {error}") from error
 
     tvtest = data.get("tvtest", {})
+    if not isinstance(tvtest, dict):
+        raise ConfigError("[tvtest] の形式が不正です。")
     exe = tvtest.get("exe", "")
-    if not exe:
+    if not isinstance(exe, str) or not exe:
         raise ConfigError("[tvtest] の exe に TVTest.exe のパスを指定してください。")
     if not os.path.isfile(exe):
         raise ConfigError(f"TVTest.exe が見つかりません: {exe}")
 
+    raw_extra_args = tvtest.get("extra_args", ["/log"])
+    if not isinstance(raw_extra_args, list) or not all(
+        isinstance(arg, str) for arg in raw_extra_args
+    ):
+        raise ConfigError("[tvtest] の extra_args は文字列の配列で指定してください。")
+
+    raw_drivers = data.get("driver", [])
+    if not isinstance(raw_drivers, list):
+        raise ConfigError("[[driver]] の形式が不正です。")
     drivers = []
-    for entry in data.get("driver", []):
+    for entry in raw_drivers:
+        if not isinstance(entry, dict):
+            raise ConfigError("[[driver]] の形式が不正です。")
         name = entry.get("name")
-        if not name:
+        if not isinstance(name, str) or not name:
             raise ConfigError("[[driver]] には name が必要です。")
         drivers.append(DriverConfig(
             name=name,
-            timeout=parse_duration(entry.get("timeout"), 40 * 60),
-            min_window=parse_duration(entry.get("min_window"), 10 * 60),
+            timeout=_duration(entry.get("timeout"), 40 * 60, f"[[driver]] ({name}) の timeout", minimum=1),
+            min_window=_duration(entry.get("min_window"), 10 * 60, f"[[driver]] ({name}) の min_window", minimum=0),
             enabled=bool(entry.get("enabled", True)),
-            instances=max(1, int(entry.get("instances", 1))),
+            instances=_integer(entry.get("instances", 1), f"[[driver]] ({name}) の instances", minimum=1),
             channels=str(entry.get("channels", "")).strip(),
-            idle=parse_duration(entry.get("idle"), 0),
+            idle=_duration(entry.get("idle"), 0, f"[[driver]] ({name}) の idle", minimum=0),
         ))
     if not drivers:
         raise ConfigError("[[driver]] を少なくとも1つ指定してください。")
 
     schedule = data.get("schedule", {})
-    times = [_parse_clock(value) for value in schedule.get("times", [])]
-    every = parse_duration(schedule.get("every"), None)
+    if not isinstance(schedule, dict):
+        raise ConfigError("[schedule] の形式が不正です。")
+    raw_times = schedule.get("times", [])
+    if not isinstance(raw_times, list):
+        raise ConfigError("[schedule] の times は配列で指定してください。")
+    times = [_parse_clock(value) for value in raw_times]
+    every = _duration(schedule.get("every"), None, "[schedule] の every", minimum=1)
     if not times and not every:
         raise ConfigError("[schedule] に times か every のどちらかを指定してください。")
     if times and every:
         raise ConfigError("[schedule] の times と every は同時に指定できません。")
 
     edcb_data = data.get("edcb", {})
+    if not isinstance(edcb_data, dict):
+        raise ConfigError("[edcb] の形式が不正です。")
     edcb = EdcbConfig(
         enabled=bool(edcb_data.get("enabled", True)),
         url=edcb_data.get("url", EdcbConfig.url),
-        guard=parse_duration(edcb_data.get("guard"), EdcbConfig.guard),
-        poll=parse_duration(edcb_data.get("poll"), EdcbConfig.poll),
-        timeout=parse_duration(edcb_data.get("timeout"), EdcbConfig.timeout),
-        default_start_margin=parse_duration(
-            edcb_data.get("default_start_margin"), EdcbConfig.default_start_margin),
-        default_end_margin=parse_duration(
-            edcb_data.get("default_end_margin"), EdcbConfig.default_end_margin),
+        guard=_duration(edcb_data.get("guard"), EdcbConfig.guard, "[edcb] の guard", minimum=0),
+        poll=_duration(edcb_data.get("poll"), EdcbConfig.poll, "[edcb] の poll", minimum=1),
+        timeout=_duration(edcb_data.get("timeout"), EdcbConfig.timeout, "[edcb] の timeout", minimum=1),
+        default_start_margin=_duration(
+            edcb_data.get("default_start_margin"),
+            EdcbConfig.default_start_margin,
+            "[edcb] の default_start_margin",
+            minimum=0,
+        ),
+        default_end_margin=_duration(
+            edcb_data.get("default_end_margin"),
+            EdcbConfig.default_end_margin,
+            "[edcb] の default_end_margin",
+            minimum=0,
+        ),
         required=bool(edcb_data.get("required", True)),
     )
 
     priority_data = data.get("priority", {})
+    if not isinstance(priority_data, dict):
+        raise ConfigError("[priority] の形式が不正です。")
     priority = PriorityConfig(
         enabled=bool(priority_data.get("enabled", True)),
         use_addon=bool(priority_data.get("use_addon", True)),
-        reserve=parse_duration(priority_data.get("reserve"), PriorityConfig.reserve),
-        min_age=parse_duration(priority_data.get("min_age"), PriorityConfig.min_age),
+        reserve=_duration(priority_data.get("reserve"), PriorityConfig.reserve, "[priority] の reserve", minimum=0),
+        min_age=_duration(priority_data.get("min_age"), PriorityConfig.min_age, "[priority] の min_age", minimum=0),
     )
 
     server_data = data.get("server", {})
+    if not isinstance(server_data, dict):
+        raise ConfigError("[server] の形式が不正です。")
+    api_port = _integer(
+        server_data.get("api_port", ServerConfig.api_port),
+        "[server] の api_port",
+        minimum=1,
+        maximum=65535,
+    )
+    ui_port = _integer(
+        server_data.get("ui_port", ServerConfig.ui_port),
+        "[server] の ui_port",
+        minimum=0,
+        maximum=65535,
+    )
+    if ui_port > 0 and api_port == ui_port:
+        raise ConfigError("[server] の api_port と ui_port に同じポートは指定できません。")
     server = ServerConfig(
         enabled=bool(server_data.get("enabled", False)),
-        api_port=int(server_data.get("api_port", ServerConfig.api_port)),
-        ui_port=int(server_data.get("ui_port", ServerConfig.ui_port)),
+        api_port=api_port,
+        ui_port=ui_port,
         token=str(server_data.get("token", "")),
         data_dir=str(server_data.get("data_dir", "")).strip(),
-        retention_days=int(
-            server_data.get("retention_days", ServerConfig.retention_days)),
+        retention_days=_integer(
+            server_data.get("retention_days", ServerConfig.retention_days),
+            "[server] の retention_days",
+            minimum=1,
+        ),
     )
 
     addon_data = data.get("addon", {})
+    if not isinstance(addon_data, dict):
+        raise ConfigError("[addon] の形式が不正です。")
     addon = AddonConfig(
         url=addon_data.get("url", ""),
         token=addon_data.get("token", ""),
         name=addon_data.get("name", AddonConfig.name),
-        timeout=parse_duration(addon_data.get("timeout"), AddonConfig.timeout),
+        timeout=_duration(addon_data.get("timeout"), AddonConfig.timeout, "[addon] の timeout", minimum=1),
     )
 
     log_data = data.get("log", {})
+    if not isinstance(log_data, dict):
+        raise ConfigError("[log] の形式が不正です。")
     log_file = log_data.get("file") or os.path.join(
         os.path.dirname(os.path.abspath(path)), "runner.log")
+    log_level = str(log_data.get("level", "INFO")).upper()
+    if log_level not in _VALID_LOG_LEVELS:
+        raise ConfigError(
+            f"[log] の level が不正です: {log_level!r} "
+            f"({', '.join(sorted(_VALID_LOG_LEVELS))})"
+        )
 
     if not server.data_dir:
         server.data_dir = os.path.join(
@@ -190,7 +249,7 @@ def load(path=None):
 
     return Config(
         exe=exe,
-        extra_args=list(tvtest.get("extra_args", ["/log"])),
+        extra_args=list(raw_extra_args),
         drivers=drivers,
         times=times,
         every=every,
@@ -200,12 +259,39 @@ def load(path=None):
         server=server,
         addon=addon,
         log_file=log_file,
-        log_level=str(log_data.get("level", "INFO")).upper(),
+        log_level=log_level,
         state_dir=os.path.dirname(os.path.abspath(log_file)),
         history_file=os.path.join(
             os.path.dirname(os.path.abspath(log_file)), "history.json"),
         path=os.path.abspath(path),
     )
+
+
+_VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+
+
+def _duration(value, default, label, *, minimum=0):
+    try:
+        seconds = parse_duration(value, default)
+    except (ValueError, TypeError) as error:
+        raise ConfigError(f"{label} の指定が不正です: {value!r}") from error
+    if seconds is not None and seconds < minimum:
+        raise ConfigError(f"{label} は {minimum} 秒以上で指定してください。")
+    return seconds
+
+
+def _integer(value, label, *, minimum=None, maximum=None):
+    if isinstance(value, bool):
+        raise ConfigError(f"{label} は整数で指定してください: {value!r}")
+    try:
+        number = int(value)
+    except (ValueError, TypeError) as error:
+        raise ConfigError(f"{label} は整数で指定してください: {value!r}") from error
+    if minimum is not None and number < minimum:
+        raise ConfigError(f"{label} は {minimum} 以上で指定してください。")
+    if maximum is not None and number > maximum:
+        raise ConfigError(f"{label} は {maximum} 以下で指定してください。")
+    return number
 
 
 def _parse_clock(value):
@@ -458,29 +544,48 @@ def save(values, path):
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
 
-    check_path = path + ".check"
-    with open(check_path, "w", encoding="utf-8", newline="\r\n") as file:
-        file.write(text)
-    try:
-        load(check_path)
-    finally:
-        try:
-            os.remove(check_path)
-        except OSError:
-            pass
-
     temporary = path + ".new"
     with open(temporary, "w", encoding="utf-8", newline="\r\n") as file:
         file.write(text)
-    os.replace(temporary, path)
+    try:
+        load(temporary)
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise
     return load(path)
+
+
+_BASIC_ESCAPES = {
+    "\\": "\\\\",
+    '"': '\\"',
+    "\b": "\\b",
+    "\t": "\\t",
+    "\n": "\\n",
+    "\f": "\\f",
+    "\r": "\\r",
+}
 
 
 def _string(value):
     text = "" if value is None else str(value)
-    if "'" in text or "\n" in text:
-        escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\n")
-        return f'"{escaped}"'
+    needs_basic = any(
+        ch == "'" or ord(ch) < 0x20 or ord(ch) == 0x7F
+        for ch in text
+    )
+    if needs_basic:
+        parts = []
+        for ch in text:
+            if ch in _BASIC_ESCAPES:
+                parts.append(_BASIC_ESCAPES[ch])
+            elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+                parts.append(f"\\u{ord(ch):04x}")
+            else:
+                parts.append(ch)
+        return '"' + "".join(parts) + '"'
     # Windows のパスをそのまま書けるようリテラル文字列を使う
     return f"'{text}'"
 
