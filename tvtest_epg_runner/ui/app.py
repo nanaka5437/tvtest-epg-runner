@@ -7,6 +7,7 @@ signal, which is how those changes reach the GUI thread safely.
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import os
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -33,6 +34,7 @@ class TrayApplication:
         self.config = config
         self.server = server
         self.dialog = None
+        self._quitting = False
 
         self.app = QApplication.instance() or QApplication([])
         self.app.setApplicationName("TVTest EPG Runner")
@@ -110,14 +112,19 @@ class TrayApplication:
 
     def _update_menu(self):
         busy = self.scheduler.running
-        self.guide_action.setVisible(self.server is not None and self.server.running)
+        self.guide_action.setVisible(
+            self.server is not None
+            and self.server.running
+            and bool(getattr(self.server, "ui_url", None))
+        )
         self.status_action.setText(self._status_text())
         self.run_action.setEnabled(not busy)
         self.cancel_action.setEnabled(busy)
 
         self.driver_menu.clear()
-        self.driver_menu.setEnabled(not busy)
-        for driver in self.config.drivers:
+        enabled_drivers = [driver for driver in self.config.drivers if driver.enabled]
+        self.driver_menu.setEnabled(not busy and bool(enabled_drivers))
+        for driver in enabled_drivers:
             action = self.driver_menu.addAction(driver.name)
             action.triggered.connect(
                 lambda _checked=False, name=driver.name:
@@ -147,7 +154,7 @@ class TrayApplication:
         return scheduler.state
 
     def _open_guide(self):
-        if self.server is not None and self.server.running:
+        if self.server is not None and self.server.running and self.server.ui_url:
             QDesktopServices.openUrl(QUrl(self.server.ui_url))
 
     def _on_activated(self, reason):
@@ -157,22 +164,72 @@ class TrayApplication:
     # -- 設定 --------------------------------------------------------------
 
     def open_settings(self):
+        if self._quitting:
+            return
         if self.dialog is not None and self.dialog.isVisible():
             self.dialog.raise_()
             self.dialog.activateWindow()
             return
 
+        previous = self.config
         self.dialog = SettingsDialog(self.config, server=self.server)
-        if self.dialog.exec() == SettingsDialog.Accepted and self.dialog.saved_config:
-            self.config = self.dialog.saved_config
-            self.scheduler.reconfigure(self.config)
-            if self.server is not None:
-                self.server.reconfigure(self.config.server)
+        try:
+            accepted = self.dialog.exec() == SettingsDialog.Accepted
+            saved = self.dialog.saved_config if accepted else None
+        finally:
+            self.dialog = None
+
+        if self._quitting or not saved:
+            return
+
+        self.config = saved
+        self._apply_logging(previous, self.config)
+        self.scheduler.reconfigure(self.config)
+        server_ok = True
+        if self.server is not None:
+            server_ok = self.server.reconfigure(self.config.server) is not False
+        if server_ok:
             self.tray.showMessage(
                 "TVTest EPG Runner", "設定を保存しました。",
                 QSystemTrayIcon.Information, 3000)
-            self._refresh()
-        self.dialog = None
+        else:
+            self.tray.showMessage(
+                "TVTest EPG Runner",
+                "設定を保存しましたが、EPG 共有サーバを開始できませんでした。ログを確認してください。",
+                QSystemTrayIcon.Warning, 5000)
+        self._refresh()
+
+    @staticmethod
+    def _apply_logging(previous, current):
+        root = logging.getLogger()
+        level = getattr(logging, str(current.log_level).upper(), None)
+        if isinstance(level, int):
+            root.setLevel(level)
+
+        if os.path.normcase(os.path.abspath(previous.log_file)) == os.path.normcase(
+            os.path.abspath(current.log_file)
+        ):
+            return
+
+        formatter = logging.Formatter(
+            "%(asctime)s %(levelname)-7s %(message)s", datefmt="%Y/%m/%d %H:%M:%S")
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(current.log_file)), exist_ok=True)
+            new_handler = logging.handlers.RotatingFileHandler(
+                current.log_file, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8")
+            new_handler.setFormatter(formatter)
+        except OSError as error:
+            logger.warning("ログの保存先を切り替えられません: %s", error)
+            return
+
+        for existing in list(root.handlers):
+            if isinstance(existing, logging.handlers.RotatingFileHandler):
+                root.removeHandler(existing)
+                try:
+                    existing.close()
+                except Exception:
+                    pass
+        root.addHandler(new_handler)
 
     # -- 状態 --------------------------------------------------------------
 
@@ -196,6 +253,8 @@ class TrayApplication:
         QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(path)))
 
     def _quit(self):
+        if self._quitting:
+            return
         if self.scheduler.running:
             # 長い取得を誤って打ち切らないよう、取得中だけ確かめる
             answer = QMessageBox.question(
@@ -204,7 +263,15 @@ class TrayApplication:
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer != QMessageBox.Yes:
                 return
+        self._quitting = True
+        if self.dialog is not None:
+            self.dialog.reject()
         logger.info("終了します。")
+        self.scheduler.on_change = lambda: None
+        try:
+            self.bridge.changed.disconnect(self._refresh)
+        except (RuntimeError, TypeError):
+            pass
         self.tray.hide()
         self.scheduler.stop()
         self.app.quit()

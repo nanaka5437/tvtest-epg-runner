@@ -72,13 +72,20 @@ class SyncServer:
     @property
     def ui_url(self):
         if self.config.ui_port <= 0:
-            return self.api_url
+            return None
         return f"http://127.0.0.1:{self.config.ui_port}"
 
     # -- 起動と停止 --------------------------------------------------------
 
     def start(self):
         if self.running or not self.config.enabled:
+            return False
+
+        if self.config.ui_port > 0 and self.config.api_port == self.config.ui_port:
+            logger.error(
+                "EPG 共有サーバを開始できません: TVTest 用ポートと番組表ポートが重複しています (%d)",
+                self.config.api_port,
+            )
             return False
 
         try:
@@ -151,12 +158,17 @@ class SyncServer:
         logger.info("EPG 共有サーバを停止しました。")
 
     def reconfigure(self, config):
-        """Apply saved settings, restarting only when something changed."""
+        """Apply saved settings, restarting only when something changed.
+
+        Returns False if the server is enabled but failed to start.
+        """
         if config == self.config and self.running == config.enabled:
-            return
+            return True
         self.stop()
         self.config = config
-        self.start()
+        if not config.enabled:
+            return True
+        return self.start()
 
     @staticmethod
     def _close(servers, started=True):

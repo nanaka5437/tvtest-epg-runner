@@ -57,7 +57,9 @@ class DurationTest(unittest.TestCase):
 
 class ChannelTest(unittest.TestCase):
     def setUp(self):
-        self.path = os.path.join(tempfile.mkdtemp(), "BonDriver_Test.ch2")
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.path = os.path.join(tmpdir.name, "BonDriver_Test.ch2")
         with open(self.path, "w", encoding="utf-8") as file:
             file.write(CH2)
         self.groups = channels.load_groups(self.path)
@@ -106,7 +108,9 @@ class ChannelTest(unittest.TestCase):
 
 class HistoryTest(unittest.TestCase):
     def setUp(self):
-        self.path = os.path.join(tempfile.mkdtemp(), "history.json")
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.path = os.path.join(tmpdir.name, "history.json")
         self.history = CaptureHistory(self.path)
         ch2 = os.path.join(os.path.dirname(self.path), "BonDriver_Test.ch2")
         with open(ch2, "w", encoding="utf-8") as file:
@@ -225,7 +229,9 @@ class TVTestFeatureTest(unittest.TestCase):
     """オプションの有無を実行ファイルから読み取れること。"""
 
     def write_exe(self, options):
-        path = os.path.join(tempfile.mkdtemp(), "TVTest.exe")
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        path = os.path.join(tmpdir.name, "TVTest.exe")
         blob = b"MZ" + b"\x00" * 64
         for option in options:
             blob += option.encode("utf-16-le") + b"\x00\x00"
@@ -250,7 +256,9 @@ class TVTestFeatureTest(unittest.TestCase):
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.mkdtemp()
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.directory = tmpdir.name
         self.exe = os.path.join(self.directory, "TVTest.exe")
         with open(self.exe, "wb") as file:
             file.write(b"not really TVTest")
@@ -312,11 +320,13 @@ class ConfigTest(unittest.TestCase):
 
     def test_a_bad_edit_never_lands(self):
         config_module.save(self.values(), self.path)
-        good = open(self.path, encoding="utf-8").read()
+        with open(self.path, encoding="utf-8") as file:
+            good = file.read()
         with self.assertRaises(config_module.ConfigError):
             config_module.save(self.values(times=[], every=""), self.path)
         # 保存に失敗しても、元の設定はそのまま残っている
-        self.assertEqual(open(self.path, encoding="utf-8").read(), good)
+        with open(self.path, encoding="utf-8") as file:
+            self.assertEqual(file.read(), good)
 
 
 if __name__ == "__main__":

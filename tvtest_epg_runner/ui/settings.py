@@ -12,10 +12,10 @@ import logging
 import os
 
 import requests
-from PySide6.QtCore import QTime, Qt, QUrl
+from PySide6.QtCore import QEvent, QTime, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
     QLineEdit, QListWidget, QMessageBox, QPushButton, QRadioButton, QTabWidget,
     QTableWidget, QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
@@ -195,6 +195,9 @@ class SettingsDialog(QDialog):
             names.insert(0, driver["name"])
         combo.addItems(names)
         combo.setCurrentText(driver["name"])
+        combo.installEventFilter(self)
+        if combo.lineEdit() is not None:
+            combo.lineEdit().installEventFilter(self)
         self.driver_table.setCellWidget(row, 0, combo)
 
         self.driver_table.setItem(row, 1, QTableWidgetItem(driver["timeout"]))
@@ -214,13 +217,35 @@ class SettingsDialog(QDialog):
                               "enabled": True})
         self.driver_table.selectRow(self.driver_table.rowCount() - 1)
 
-    def _remove_driver(self):
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.FocusIn, QEvent.MouseButtonPress):
+            for row in range(self.driver_table.rowCount()):
+                combo = self.driver_table.cellWidget(row, 0)
+                if combo is not None and (watched is combo or watched is combo.lineEdit()):
+                    self.driver_table.setCurrentCell(row, 0)
+                    self.driver_table.selectRow(row)
+                    break
+        return super().eventFilter(watched, event)
+
+    def _current_driver_row(self):
         row = self.driver_table.currentRow()
+        if row >= 0:
+            return row
+        focused = QApplication.focusWidget()
+        if focused is not None:
+            for index in range(self.driver_table.rowCount()):
+                combo = self.driver_table.cellWidget(index, 0)
+                if combo is not None and (focused is combo or focused is combo.lineEdit()):
+                    return index
+        return -1
+
+    def _remove_driver(self):
+        row = self._current_driver_row()
         if row >= 0:
             self.driver_table.removeRow(row)
 
     def _move_driver(self, delta):
-        row = self.driver_table.currentRow()
+        row = self._current_driver_row()
         target = row + delta
         if row < 0 or not 0 <= target < self.driver_table.rowCount():
             return
@@ -284,8 +309,8 @@ class SettingsDialog(QDialog):
         self.every_radio = QRadioButton("一定の間隔で実行する")
         layout.addWidget(self.times_radio)
 
-        times_box = QGroupBox()
-        times_layout = QHBoxLayout(times_box)
+        self.times_box = QGroupBox()
+        times_layout = QHBoxLayout(self.times_box)
         self.times_list = QListWidget()
         times_layout.addWidget(self.times_list)
 
@@ -301,22 +326,22 @@ class SettingsDialog(QDialog):
         side.addWidget(remove_time)
         side.addStretch(1)
         times_layout.addLayout(side)
-        layout.addWidget(times_box)
+        layout.addWidget(self.times_box)
 
         layout.addWidget(self.every_radio)
-        every_box = QGroupBox()
-        every_form = QFormLayout(every_box)
+        self.every_box = QGroupBox()
+        every_form = QFormLayout(self.every_box)
         self.every_edit = QLineEdit()
         self.every_edit.setPlaceholderText("6h")
         every_form.addRow("間隔", self.every_edit)
-        layout.addWidget(every_box)
+        layout.addWidget(self.every_box)
 
         self.run_at_start = QCheckBox("起動した直後にも1回実行する")
         layout.addWidget(self.run_at_start)
         layout.addStretch(1)
 
-        self.times_radio.toggled.connect(times_box.setEnabled)
-        self.times_radio.toggled.connect(lambda on: every_box.setEnabled(not on))
+        self.times_radio.toggled.connect(self.times_box.setEnabled)
+        self.times_radio.toggled.connect(lambda on: self.every_box.setEnabled(not on))
         return page
 
     def _add_time(self):
@@ -373,11 +398,20 @@ class SettingsDialog(QDialog):
     def _test_edcb(self):
         from datetime import datetime
 
+        try:
+            timeout = self._duration(self.edcb_timeout.text(), "問い合わせのタイムアウト", default=10, minimum=1)
+            start_margin = self._duration(self.edcb_start_margin.text(), "既定の開始マージン", default=30)
+            end_margin = self._duration(self.edcb_end_margin.text(), "既定の終了マージン", default=30)
+            guard = self._duration(self.edcb_guard.text(), "予約の手前で止める", default=0)
+        except ValueError as error:
+            QMessageBox.warning(self, "EDCB", str(error))
+            return
+
         client = EdcbClient(
             self.edcb_url.text().strip(),
-            timeout=parse_duration(self.edcb_timeout.text(), 10),
-            default_start_margin=parse_duration(self.edcb_start_margin.text(), 30),
-            default_end_margin=parse_duration(self.edcb_end_margin.text(), 30),
+            timeout=timeout,
+            default_start_margin=start_margin,
+            default_end_margin=end_margin,
         )
         try:
             reservations, counts = client.enum_tuner_reserve()
@@ -385,7 +419,6 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "EDCB", f"問い合わせできません。\n\n{error}")
             return
 
-        guard = parse_duration(self.edcb_guard.text(), 0)
         now = datetime.now()
         lines = [f"予約 {len(reservations)} 件 / チューナー {sum(counts.values())} 本"]
         for name, count in sorted(counts.items()):
@@ -449,9 +482,9 @@ class SettingsDialog(QDialog):
 
     def _use_local_server(self):
         try:
-            port = int(self.server_api_port.text())
-        except ValueError:
-            QMessageBox.warning(self, "サーバ", "TVTest 用のポートが数字ではありません。")
+            port = self._port(self.server_api_port.text(), "TVTest 用のポート")
+        except ValueError as error:
+            QMessageBox.warning(self, "サーバ", str(error))
             return
         self.addon_url.setText(f"http://127.0.0.1:{port}")
         self.addon_token.setText(self.server_token.text())
@@ -461,6 +494,11 @@ class SettingsDialog(QDialog):
             QMessageBox.information(
                 self, "サーバ",
                 "サーバが動いていません。有効にして保存してから開いてください。")
+            return
+        if not self._server.ui_url:
+            QMessageBox.information(
+                self, "サーバ",
+                "番組表のポートが 0 のため、番組表は無効になっています。")
             return
         QDesktopServices.openUrl(QUrl(self._server.ui_url))
 
@@ -496,7 +534,12 @@ class SettingsDialog(QDialog):
             QMessageBox.information(self, "EPG 共有サーバ", "送信先が設定されていません。")
             return
 
-        timeout = parse_duration(self.addon_timeout.text(), 10)
+        try:
+            timeout = self._duration(self.addon_timeout.text(), "タイムアウト", default=10, minimum=1)
+        except ValueError as error:
+            QMessageBox.warning(self, "EPG 共有サーバ", str(error))
+            return
+
         headers = {}
         if self.addon_token.text():
             headers["X-EPG-Token"] = self.addon_token.text()
@@ -525,8 +568,21 @@ class SettingsDialog(QDialog):
                 self, "EPG 共有サーバ", f"応答が異常です: HTTP {status.status_code}")
             return
 
-        runners = status.json().get("runners", [])
-        known = ", ".join(runner.get("name", "?") for runner in runners) or "(まだなし)"
+        try:
+            body = status.json()
+            if not isinstance(body, dict):
+                raise ValueError("JSON の形式が不正です")
+            runners = body.get("runners", [])
+            if not isinstance(runners, list):
+                raise ValueError("runners の形式が不正です")
+            known = ", ".join(
+                runner.get("name", "?") for runner in runners if isinstance(runner, dict)
+            ) or "(まだなし)"
+        except (ValueError, TypeError, AttributeError) as error:
+            QMessageBox.warning(
+                self, "EPG 共有サーバ", f"応答を解釈できません。\n\n{error}")
+            return
+
         QMessageBox.information(
             self, "EPG 共有サーバ",
             f"接続できました。\n\n登録済みのランナー: {known}")
@@ -558,6 +614,8 @@ class SettingsDialog(QDialog):
         use_times = not values["every"]
         self.times_radio.setChecked(use_times)
         self.every_radio.setChecked(not use_times)
+        self.times_box.setEnabled(use_times)
+        self.every_box.setEnabled(not use_times)
         self.run_at_start.setChecked(values["run_at_start"])
 
         edcb = values["edcb"]
@@ -593,53 +651,91 @@ class SettingsDialog(QDialog):
         times = [self.times_list.item(i).text()
                  for i in range(self.times_list.count())]
         use_times = self.times_radio.isChecked()
+        every = "" if use_times else self.every_edit.text().strip()
         if use_times and not times:
             raise ValueError("実行する時刻を1つ以上追加してください。")
-        if not use_times and not self.every_edit.text().strip():
-            raise ValueError("実行の間隔を指定してください。")
+        if not use_times:
+            if not every:
+                raise ValueError("実行の間隔を指定してください。")
+            self._duration(every, "実行の間隔", minimum=1)
+
+        priority_reserve = self.priority_reserve.text().strip()
+        self._duration(priority_reserve, "制限時間から差し引く余裕", default=0)
+        priority_min_age = self.priority_min_age.text().strip()
+        self._duration(priority_min_age, "取り直さない期間", default=0)
+
+        edcb_guard = self.edcb_guard.text().strip()
+        self._duration(edcb_guard, "予約の手前で止める", default=0)
+        edcb_poll = self.edcb_poll.text().strip()
+        self._duration(edcb_poll, "予約を確認する間隔", default=30, minimum=1)
+        edcb_timeout = self.edcb_timeout.text().strip()
+        self._duration(edcb_timeout, "問い合わせのタイムアウト", default=10, minimum=1)
+        edcb_start_margin = self.edcb_start_margin.text().strip()
+        self._duration(edcb_start_margin, "既定の開始マージン", default=30)
+        edcb_end_margin = self.edcb_end_margin.text().strip()
+        self._duration(edcb_end_margin, "既定の終了マージン", default=30)
+
+        api_port = self._port(self.server_api_port.text(), "TVTest 用のポート")
+        ui_port = self._port(self.server_ui_port.text(), "番組表のポート", allow_zero=True)
+        if ui_port > 0 and api_port == ui_port:
+            raise ValueError("TVTest 用のポートと番組表のポートに同じ番号は指定できません。")
+        retention_days = self._number(self.server_retention.text(), "保管する日数")
+        if retention_days < 1:
+            raise ValueError("保管する日数は 1 以上で指定してください。")
+
+        addon_timeout = self.addon_timeout.text().strip()
+        self._duration(addon_timeout, "タイムアウト", default=10, minimum=1)
 
         return {
             "exe": self.exe_edit.text().strip(),
             "extra_args": parse_arguments(self.args_edit.text()),
             "drivers": self._read_drivers(),
             "times": times if use_times else [],
-            "every": "" if use_times else self.every_edit.text().strip(),
+            "every": every,
             "run_at_start": self.run_at_start.isChecked(),
             "priority": {
                 "enabled": self.priority_enabled.isChecked(),
                 "use_addon": self.priority_use_addon.isChecked(),
-                "reserve": self.priority_reserve.text().strip(),
-                "min_age": self.priority_min_age.text().strip(),
+                "reserve": priority_reserve,
+                "min_age": priority_min_age,
             },
             "edcb": {
                 "enabled": self.edcb_enabled.isChecked(),
                 "url": self.edcb_url.text().strip(),
-                "guard": self.edcb_guard.text().strip(),
-                "poll": self.edcb_poll.text().strip(),
-                "timeout": self.edcb_timeout.text().strip(),
-                "default_start_margin": self.edcb_start_margin.text().strip(),
-                "default_end_margin": self.edcb_end_margin.text().strip(),
+                "guard": edcb_guard,
+                "poll": edcb_poll,
+                "timeout": edcb_timeout,
+                "default_start_margin": edcb_start_margin,
+                "default_end_margin": edcb_end_margin,
                 "required": self.edcb_required.isChecked(),
             },
             "server": {
                 "enabled": self.server_enabled.isChecked(),
-                "api_port": self._port(self.server_api_port.text(), "TVTest 用のポート"),
-                "ui_port": self._port(self.server_ui_port.text(), "番組表のポート",
-                                      allow_zero=True),
+                "api_port": api_port,
+                "ui_port": ui_port,
                 "token": self.server_token.text(),
                 "data_dir": self.server_data_dir.text().strip(),
-                "retention_days": self._number(
-                    self.server_retention.text(), "保管する日数"),
+                "retention_days": retention_days,
             },
             "addon": {
                 "url": self.addon_url.text().strip(),
                 "token": self.addon_token.text(),
                 "name": self.addon_name.text().strip(),
-                "timeout": self.addon_timeout.text().strip(),
+                "timeout": addon_timeout,
             },
             "log_file": self.log_file_edit.text().strip(),
             "log_level": self.log_level.currentText(),
         }
+
+    @staticmethod
+    def _duration(text, label, default=None, minimum=0):
+        try:
+            seconds = parse_duration(text, default)
+        except ValueError as error:
+            raise ValueError(f"{label}: {error}") from error
+        if seconds is not None and seconds < minimum:
+            raise ValueError(f"{label}は {minimum} 秒以上で指定してください。")
+        return seconds
 
     @staticmethod
     def _number(text, label):
@@ -682,7 +778,7 @@ class SettingsDialog(QDialog):
 
         try:
             self.saved_config = config_module.save(values, self._config.path)
-        except config_module.ConfigError as error:
+        except (config_module.ConfigError, ValueError) as error:
             QMessageBox.warning(self, "設定", f"保存できません。\n\n{error}")
             return
         except OSError as error:
