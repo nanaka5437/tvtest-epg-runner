@@ -341,6 +341,25 @@ class ConfigTest(unittest.TestCase):
         saved = config_module.save(self.values(server=server), self.path)
         self.assertEqual(saved.server.token, token)
 
+    def test_settings_that_used_to_load_still_load(self):
+        # 検証を厳しくしても、これまで動いていた設定で起動できなくならないこと
+        server = dict(self.values()["server"], enabled=False,
+                      api_port=8077, ui_port=8077, retention_days=0)
+        values = self.values(server=server, log_level="WARN")
+        values["drivers"][0]["instances"] = 0
+        saved = config_module.save(values, self.path)
+        self.assertEqual(saved.server.retention_days, 0)
+        self.assertEqual(saved.log_level, "WARNING")
+        self.assertEqual(saved.drivers[0].instances, 1)
+
+    def test_zero_interval_means_unset(self):
+        with open(self.path, "w", encoding="utf-8") as file:
+            file.write(f"[tvtest]\nexe = '{self.exe}'\n[[driver]]\nname = 'A.dll'\n"
+                       "[schedule]\ntimes = ['04:30']\nevery = '0'\n")
+        loaded = config_module.load(self.path)
+        self.assertFalse(loaded.every)
+        self.assertEqual(len(loaded.times), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -137,7 +137,7 @@ def load(path=None):
             timeout=_duration(entry.get("timeout"), 40 * 60, f"[[driver]] ({name}) の timeout", minimum=1),
             min_window=_duration(entry.get("min_window"), 10 * 60, f"[[driver]] ({name}) の min_window", minimum=0),
             enabled=bool(entry.get("enabled", True)),
-            instances=_integer(entry.get("instances", 1), f"[[driver]] ({name}) の instances", minimum=1),
+            instances=max(1, _integer(entry.get("instances", 1), f"[[driver]] ({name}) の instances")),
             channels=str(entry.get("channels", "")).strip(),
             idle=_duration(entry.get("idle"), 0, f"[[driver]] ({name}) の idle", minimum=0),
         ))
@@ -151,7 +151,8 @@ def load(path=None):
     if not isinstance(raw_times, list):
         raise ConfigError("[schedule] の times は配列で指定してください。")
     times = [_parse_clock(value) for value in raw_times]
-    every = _duration(schedule.get("every"), None, "[schedule] の every", minimum=1)
+    # 0 は「間隔を指定しない」と同じに扱う
+    every = _duration(schedule.get("every"), None, "[schedule] の every", minimum=0)
     if not times and not every:
         raise ConfigError("[schedule] に times か every のどちらかを指定してください。")
     if times and every:
@@ -206,10 +207,12 @@ def load(path=None):
         minimum=0,
         maximum=65535,
     )
-    if ui_port > 0 and api_port == ui_port:
+    server_enabled = bool(server_data.get("enabled", False))
+    # 使わないサーバの設定で起動を止めない
+    if server_enabled and ui_port > 0 and api_port == ui_port:
         raise ConfigError("[server] の api_port と ui_port に同じポートは指定できません。")
     server = ServerConfig(
-        enabled=bool(server_data.get("enabled", False)),
+        enabled=server_enabled,
         api_port=api_port,
         ui_port=ui_port,
         token=str(server_data.get("token", "")),
@@ -217,7 +220,7 @@ def load(path=None):
         retention_days=_integer(
             server_data.get("retention_days", ServerConfig.retention_days),
             "[server] の retention_days",
-            minimum=1,
+            minimum=0,      # 0 は古い EPG を削除しない
         ),
     )
 
@@ -237,6 +240,7 @@ def load(path=None):
     log_file = log_data.get("file") or os.path.join(
         os.path.dirname(os.path.abspath(path)), "runner.log")
     log_level = str(log_data.get("level", "INFO")).upper()
+    log_level = _LOG_LEVEL_ALIASES.get(log_level, log_level)
     if log_level not in _VALID_LOG_LEVELS:
         raise ConfigError(
             f"[log] の level が不正です: {log_level!r} "
@@ -268,6 +272,8 @@ def load(path=None):
 
 
 _VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+# logging が受け付ける別名。設定画面の選択肢に合うよう正式な名前に直す
+_LOG_LEVEL_ALIASES = {"WARN": "WARNING", "FATAL": "CRITICAL"}
 
 
 def _duration(value, default, label, *, minimum=0):
