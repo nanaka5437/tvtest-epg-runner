@@ -10,7 +10,7 @@ data and syncserver.py looks for them in the bundle.
 
 import os
 
-ROOT = os.path.abspath(os.getcwd())
+ROOT = os.path.abspath(SPECPATH)
 SYNC_APP = os.path.join(
     ROOT, "thirdparty", "home-assistant-addons", "tvtest_epg_sync", "app")
 
@@ -31,7 +31,7 @@ a = Analysis(
     pathex=[ROOT],
     binaries=[],
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=["http.server", "socketserver"],
     hookspath=[],
     runtime_hooks=[],
     # 使わない Qt の部品まで抱えないよう、明らかに不要なものを外す

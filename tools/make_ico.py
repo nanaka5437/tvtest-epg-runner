@@ -25,7 +25,8 @@ def png_bytes(size):
     data = QByteArray()
     buffer = QBuffer(data)
     buffer.open(QBuffer.WriteOnly)
-    pixmap.save(buffer, "PNG")
+    if not pixmap.save(buffer, "PNG"):
+        raise RuntimeError(f"{size}x{size} の PNG 書き出しに失敗しました")
     buffer.close()
     return bytes(data)
 

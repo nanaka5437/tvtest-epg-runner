@@ -88,8 +88,20 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_guide_follows_server(self):
         self.server.running = True
+        self.server.ui_url = 'http://127.0.0.1:8099'
         self.tray._update_menu()
         self.assertTrue(self.tray.guide_action.isVisible())
+        self.server.ui_url = None
+        self.tray._update_menu()
+        self.assertFalse(self.tray.guide_action.isVisible())
+
+    def test_disabled_drivers_are_excluded_from_menu(self):
+        self.config.drivers = [
+            DriverConfig('A.dll', enabled=True),
+            DriverConfig('B.dll', enabled=False),
+        ]
+        self.tray._update_menu()
+        self.assertEqual(self.labels(self.tray.driver_menu), ['A.dll'])
 
     def test_actions_are_wired(self):
         with patch.object(self.tray, 'open_settings') as open_settings, \
@@ -148,6 +160,91 @@ class TrayApplicationTest(unittest.TestCase):
         self.quit_with(QMessageBox.Yes)
         self.scheduler.stop.assert_called_once_with()
         self.tray.app.quit.assert_called_once_with()
+
+    def test_quit_rejects_open_settings_dialog(self):
+        dialog = Mock()
+        self.tray.dialog = dialog
+        self.quit_with(QMessageBox.No)
+        dialog.reject.assert_called_once_with()
+
+
+@unittest.skipIf(app_module is None, 'PySide6 is not installed')
+class SettingsDialogTest(unittest.TestCase):
+    def make_dialog(self, **overrides):
+        import tempfile
+        from datetime import time as clock_time
+        from tvtest_epg_runner.config import Config
+        from tvtest_epg_runner.ui.settings import SettingsDialog
+
+        QApplication.instance() or QApplication([])
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        exe = os.path.join(tmpdir.name, 'TVTest.exe')
+        with open(exe, 'wb') as file:
+            file.write(b'x')
+        cfg = Config(
+            exe=exe,
+            drivers=[DriverConfig('A.dll')],
+            times=[] if overrides.get('every') else [clock_time(4, 30)],
+            log_file=os.path.join(tmpdir.name, 'runner.log'),
+            state_dir=tmpdir.name,
+            history_file=os.path.join(tmpdir.name, 'history.json'),
+            path=os.path.join(tmpdir.name, 'config.toml'),
+            **overrides,
+        )
+        dialog = SettingsDialog(cfg)
+        self.addCleanup(dialog.deleteLater)
+        return dialog
+
+    def test_every_schedule_disables_times_box_on_load(self):
+        dialog = self.make_dialog(every=3600)
+        self.assertFalse(dialog.times_radio.isChecked())
+        self.assertTrue(dialog.every_radio.isChecked())
+        self.assertFalse(dialog.times_box.isEnabled())
+        self.assertTrue(dialog.every_box.isEnabled())
+
+    def test_collect_rejects_invalid_durations_and_duplicate_ports(self):
+        dialog = self.make_dialog()
+        dialog.edcb_poll.setText('40x')
+        with self.assertRaises(ValueError):
+            dialog._collect()
+
+        dialog.edcb_poll.setText('30s')
+        dialog.server_enabled.setChecked(True)
+        dialog.server_api_port.setText('8077')
+        dialog.server_ui_port.setText('8077')
+        with self.assertRaises(ValueError):
+            dialog._collect()
+
+    def test_collect_accepts_unlimited_retention_and_unused_ports(self):
+        dialog = self.make_dialog()
+        dialog.server_enabled.setChecked(False)
+        dialog.server_api_port.setText('8077')
+        dialog.server_ui_port.setText('8077')
+        dialog.server_retention.setText('0')
+        self.assertEqual(dialog._collect()['server']['retention_days'], 0)
+
+    def test_addon_probe_handles_non_json_response(self):
+        dialog = self.make_dialog()
+        dialog.addon_url.setText('http://127.0.0.1:8077')
+        health = Mock()
+        health.raise_for_status = Mock()
+        status = Mock(status_code=200, ok=True)
+        status.json.side_effect = ValueError('not json')
+        with patch('tvtest_epg_runner.ui.settings.requests.get', side_effect=[health, status]), \
+             patch.object(QMessageBox, 'warning') as warning:
+            dialog._test_addon()
+        warning.assert_called_once()
+
+    def test_syncserver_ui_url_none_when_zero_and_rejects_same_port(self):
+        from tvtest_epg_runner.config import ServerConfig
+        from tvtest_epg_runner.syncserver import SyncServer
+
+        server_no_ui = SyncServer(ServerConfig(enabled=True, api_port=8077, ui_port=0))
+        self.assertIsNone(server_no_ui.ui_url)
+
+        server_dup = SyncServer(ServerConfig(enabled=True, api_port=8077, ui_port=8077))
+        self.assertFalse(server_dup.start())
 
 
 if __name__ == '__main__':
