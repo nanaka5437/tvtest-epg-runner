@@ -457,6 +457,7 @@ class SettingsDialog(QDialog):
         form.addRow("EPG の保管先", self.server_data_dir)
 
         self.server_retention = QLineEdit()
+        self.server_retention.setToolTip("0 にすると古い EPG を削除しません。")
         form.addRow("保管する日数", self.server_retention)
 
         row = QHBoxLayout()
@@ -677,11 +678,9 @@ class SettingsDialog(QDialog):
 
         api_port = self._port(self.server_api_port.text(), "TVTest 用のポート")
         ui_port = self._port(self.server_ui_port.text(), "番組表のポート", allow_zero=True)
-        if ui_port > 0 and api_port == ui_port:
+        if self.server_enabled.isChecked() and ui_port > 0 and api_port == ui_port:
             raise ValueError("TVTest 用のポートと番組表のポートに同じ番号は指定できません。")
         retention_days = self._number(self.server_retention.text(), "保管する日数")
-        if retention_days < 1:
-            raise ValueError("保管する日数は 1 以上で指定してください。")
 
         addon_timeout = self.addon_timeout.text().strip()
         self._duration(addon_timeout, "タイムアウト", default=10, minimum=1)

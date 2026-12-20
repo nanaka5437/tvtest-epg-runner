@@ -210,10 +210,19 @@ class SettingsDialogTest(unittest.TestCase):
             dialog._collect()
 
         dialog.edcb_poll.setText('30s')
+        dialog.server_enabled.setChecked(True)
         dialog.server_api_port.setText('8077')
         dialog.server_ui_port.setText('8077')
         with self.assertRaises(ValueError):
             dialog._collect()
+
+    def test_collect_accepts_unlimited_retention_and_unused_ports(self):
+        dialog = self.make_dialog()
+        dialog.server_enabled.setChecked(False)
+        dialog.server_api_port.setText('8077')
+        dialog.server_ui_port.setText('8077')
+        dialog.server_retention.setText('0')
+        self.assertEqual(dialog._collect()['server']['retention_days'], 0)
 
     def test_addon_probe_handles_non_json_response(self):
         dialog = self.make_dialog()
