@@ -1,5 +1,7 @@
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch
 
@@ -468,7 +470,11 @@ class MainAndAutostartTest(unittest.TestCase):
             CaptureResult(driver="A.dll", started=now, finished=now, exit_code=None, timeout=0, skipped="予約あり"),
             CaptureResult(driver="B.dll", started=now, finished=now, exit_code=3, timeout=60),
         ]
-        self.assertEqual(main_module.run_once(scheduler, []), 3)
+        # CI の標準出力は日本語を書けない文字コードなので、ここで受け取る
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main_module.run_once(scheduler, []), 3)
+        self.assertIn("A.dll: スキップ: 予約あり", output.getvalue())
 
     def test_setup_logging_handles_none_stderr(self):
         import logging
