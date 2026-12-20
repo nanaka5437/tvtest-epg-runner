@@ -22,7 +22,7 @@ from .capture import (
     REQUIRED_OPTIONS, CaptureRequest, CaptureResult, CaptureRunner,
     supported_options,
 )
-from .edcb import EdcbClient, EdcbUnavailable, free_until
+from .edcb import EdcbClient, EdcbUnavailable, free_until, tuner_count_for
 from .history import CaptureHistory
 from .notify import AddonNotifier
 from .util import format_duration
@@ -71,7 +71,6 @@ class Job:
 class Scheduler:
     def __init__(self, config, on_change=None):
         self.on_change = on_change or (lambda: None)
-        self._apply(config)
 
         self.state = "起動中"
         self.busy = False
@@ -85,25 +84,34 @@ class Scheduler:
         self._active = {}
         self._runners = []
         self._adoptable = []
+        self._pending_config = None
+        self._cancel = threading.Event()
         self._lock = threading.Lock()
         self._edcb_lock = threading.Lock()
         self._edcb_cache = None
         self._edcb_stopped = False
         self._groups_cache = {}
         self._thread = None
+        self.history = None
+
+        self._apply(config)
 
     def _apply(self, config):
-        self.config = config
-        self._edcb_cache = None
-        self._groups_cache = {}
-        self.edcb = EdcbClient(
-            config.edcb.url,
-            timeout=config.edcb.timeout,
-            default_start_margin=config.edcb.default_start_margin,
-            default_end_margin=config.edcb.default_end_margin,
-        )
-        self.history = CaptureHistory(config.history_file)
+        with self._edcb_lock:
+            self._edcb_cache = None
+            self._edcb_stopped = False
+            self.edcb = EdcbClient(
+                config.edcb.url,
+                timeout=config.edcb.timeout,
+                default_start_margin=config.edcb.default_start_margin,
+                default_end_margin=config.edcb.default_end_margin,
+            )
+        with self._lock:
+            self._groups_cache = {}
+        if self.history is None or self.history.path != config.history_file:
+            self.history = CaptureHistory(config.history_file)
         self.notifier = AddonNotifier(config.addon) if config.addon.url else None
+        self.config = config
         self._check_tvtest()
 
     def _check_tvtest(self):
@@ -134,11 +142,33 @@ class Scheduler:
 
     def reconfigure(self, config):
         """Adopt settings saved from the dialog without restarting."""
+        with self._lock:
+            if self.busy:
+                self._pending_config = config
+                self.next_run = next_run_after(config, datetime.now())
+                logger.info(
+                    "設定を保存しました。現在の取得が終わってから反映します。(次回 %s)",
+                    f"{self.next_run:%m/%d %H:%M}",
+                )
+                self._wake.set()
+                self.on_change()
+                return
+            self._pending_config = None
         self._apply(config)
         self.next_run = next_run_after(config, datetime.now())
         logger.info("設定を読み込み直しました。(次回 %s)", f"{self.next_run:%m/%d %H:%M}")
         self._wake.set()
         self.on_change()
+
+    def _apply_pending(self):
+        with self._lock:
+            pending = self._pending_config
+            self._pending_config = None
+        if pending is not None:
+            self._apply(pending)
+            self.next_run = next_run_after(pending, datetime.now())
+            logger.info("保留していた設定を反映しました。(次回 %s)", f"{self.next_run:%m/%d %H:%M}")
+            self.on_change()
 
     # -- control ---------------------------------------------------------
 
@@ -163,8 +193,23 @@ class Scheduler:
         self._wake.set()
 
     def cancel_current(self):
+        with self._lock:
+            # 計画中はまだ中止する相手がいないので、起動する前に見る印を残す
+            if self.busy:
+                self._cancel.set()
         for runner in list(self._runners):
             runner.request_cancel()
+
+    def _cancelled(self):
+        return self._cancel.is_set() or self._quit.is_set()
+
+    @staticmethod
+    def _cancelled_result(driver, timeout=0):
+        now = datetime.now()
+        reason = "手動で中止しました"
+        return CaptureResult(
+            driver=driver, started=now, finished=now, exit_code=None,
+            timeout=timeout, cancelled=True, cancel_reason=reason, detail=reason)
 
     @property
     def running(self):
@@ -177,11 +222,13 @@ class Scheduler:
         self._set_state("待機中")
         self._guard(self.adopt_pending)
         while not self._quit.is_set():
+            self._apply_pending()
             timeout = max(1.0, (self.next_run - datetime.now()).total_seconds())
             self._wake.wait(timeout=min(timeout, 60))
             self._wake.clear()
             if self._quit.is_set():
                 break
+            self._apply_pending()
 
             while not self._quit.is_set():
                 with self._lock:
@@ -189,10 +236,12 @@ class Scheduler:
                         break
                     requested = self._requests.pop(0)
                 self._guard(self.run_round, requested, scheduled=False)
+                self._apply_pending()
 
             if not self._quit.is_set() and datetime.now() >= self.next_run:
                 self.next_run = next_run_after(self.config, datetime.now())
                 self._guard(self.run_round, None, scheduled=True)
+                self._apply_pending()
 
     def _guard(self, call, *args, **kwargs):
         """Run something without letting it take the scheduler down with it.
@@ -226,23 +275,35 @@ class Scheduler:
             "定期実行" if scheduled else "手動実行", len(drivers),
         )
 
-        freshness = self._addon_freshness()
-        jobs = []
-        results = []
-        for driver in drivers:
-            planned, skipped = self._plan(driver, freshness)
-            if skipped is not None:
-                results.append(skipped)
-            jobs.extend(planned)
+        with self._lock:
+            self._cancel.clear()
+            self.busy = True
+        try:
+            freshness = self._addon_freshness()
+            jobs = []
+            results = []
+            for driver in drivers:
+                if self._cancelled():
+                    results.append(self._cancelled_result(driver.name))
+                    continue
+                planned, skipped = self._plan(driver, freshness)
+                if skipped is not None:
+                    results.append(skipped)
+                jobs.extend(planned)
 
-        if jobs:
-            results.extend(self._run_jobs(jobs))
+            if jobs:
+                results.extend(self._run_jobs(jobs))
 
-        self.last_round = results
-        self.last_finished = datetime.now()
-        self._set_state("待機中")
-        self.notify(results)
-        return results
+            self.last_round = results
+            self.last_finished = datetime.now()
+            self.notify(results)
+            return results
+        finally:
+            self.busy = False
+            self._runners = []
+            with self._lock:
+                self._active.clear()
+            self._set_state("待機中")
 
     def _run_jobs(self, jobs):
         self.busy = True
@@ -263,12 +324,16 @@ class Scheduler:
                             detail=f"エラーで終了しました: {error}",
                         ))
         finally:
-            self.busy = False
             self._runners = []
-            self._active.clear()
+            with self._lock:
+                self._active.clear()
         return results
 
     def _run_job(self, job):
+        # _runners に載せた後で見るので、中止はここか runner のどちらかに必ず届く
+        if self._cancelled():
+            logger.info("%s は中止されたため起動しません。", job.label)
+            return self._cancelled_result(job.driver.name, job.timeout)
         self._activate(job.label)
         try:
             request = CaptureRequest(
@@ -324,7 +389,7 @@ class Scheduler:
         # 確保できる本数まで下げながら、空き時間を調べる
         while parallel > 0:
             window, blocker = self.free_window(driver.name, started, needed=parallel)
-            if window is None or window >= driver.min_window:
+            if window is None or (window > 0 and window >= driver.min_window):
                 break
             parallel -= 1
 
@@ -357,12 +422,15 @@ class Scheduler:
                 exit_code=None, timeout=0, skipped=reason,
             )
 
+        if self.config.priority.enabled and not self.missing_options:
+            active_buckets = [groups for groups in buckets if groups]
+        else:
+            active_buckets = buckets
+
         jobs = []
-        for index, groups in enumerate(buckets, start=1):
-            if not groups and self.config.priority.enabled and not self.missing_options:
-                continue
+        for index, groups in enumerate(active_buckets, start=1):
             jobs.append(Job(
-                driver=driver, index=index, parallel=len(buckets), timeout=timeout,
+                driver=driver, index=index, parallel=len(active_buckets), timeout=timeout,
                 runner=CaptureRunner(
                     poll=self.config.edcb.poll,
                     state_path=self._state_path(driver.name, index),
@@ -436,12 +504,14 @@ class Scheduler:
         except OSError:
             stamp = 0
 
-        cached = self._groups_cache.get(driver.name)
+        with self._lock:
+            cached = self._groups_cache.get(driver.name)
         if cached is not None and cached[0] == stamp:
             groups = cached[1]
         else:
             groups = channel_module.load_groups(path)
-            self._groups_cache[driver.name] = (stamp, groups)
+            with self._lock:
+                self._groups_cache[driver.name] = (stamp, groups)
 
         if not groups:
             return []
@@ -510,7 +580,8 @@ class Scheduler:
                 logger.debug(
                     "EDCB に問い合わせできません (%d/%d 回目): %s",
                     attempt, EDCB_ATTEMPTS, error)
-                self._quit.wait(EDCB_RETRY_SECONDS)
+                if self._quit.wait(EDCB_RETRY_SECONDS):
+                    raise
 
     def free_window(self, driver, moment, needed=1):
         """Seconds this driver keeps ``needed`` tuners free, None if unknown."""
@@ -521,11 +592,14 @@ class Scheduler:
         except EdcbUnavailable as error:
             if self.edcb.is_stopped():
                 # EpgTimerSrv が動いていなければ録画も無いので、空きを気にせず取得する
-                if not self._edcb_stopped:
-                    logger.info("EDCB が起動していないため、予約を確認せずに取得します。")
+                with self._edcb_lock:
+                    was_stopped = self._edcb_stopped
                     self._edcb_stopped = True
+                if not was_stopped:
+                    logger.info("EDCB が起動していないため、予約を確認せずに取得します。")
                 return None, None
-            self._edcb_stopped = False
+            with self._edcb_lock:
+                self._edcb_stopped = False
             if self.config.edcb.required:
                 logger.warning(
                     "EDCB に %d 回問い合わせましたが応答がありません: %s",
@@ -534,13 +608,15 @@ class Scheduler:
             logger.debug("EDCB に問い合わせできません: %s", error)
             return None, None
 
-        self._edcb_stopped = False
-        if driver not in counts:
+        with self._edcb_lock:
+            self._edcb_stopped = False
+        count = tuner_count_for(counts, driver)
+        if count is None:
             logger.debug("%s は EDCB に登録されていません。", driver)
             return None, None
 
         return free_until(
-            reservations, counts[driver], driver, moment,
+            reservations, count, driver, moment,
             guard=self.config.edcb.guard, needed=needed)
 
     def _watchdog(self, driver, index, elapsed):
@@ -595,6 +671,21 @@ class Scheduler:
         self.busy = True
         self._runners = [runner for runner, _ in adoptable]
         results = []
+        driver_totals = {}
+        for _, entry in adoptable:
+            driver = entry[1].driver
+            driver_totals[driver] = driver_totals.get(driver, 0) + 1
+
+        def run_adopted(runner, entry, driver, position, label):
+            self._activate(label)
+            try:
+                return runner.adopt(
+                    entry,
+                    lambda elapsed: self._watchdog(driver, position, elapsed),
+                )
+            finally:
+                self._deactivate(label)
+
         try:
             with ThreadPoolExecutor(max_workers=len(adoptable)) as pool:
                 futures = []
@@ -606,19 +697,34 @@ class Scheduler:
                     # including gaps when only some captures survived.
                     match = re.search(r"-(\d+)\.json$", runner.state_path)
                     index = int(match.group(1)) if match else driver_indexes[driver]
-                    self._activate(f"{driver} (引き継ぎ)")
-                    futures.append(pool.submit(
-                        runner.adopt, entry,
-                        lambda elapsed, name=driver, position=index:
-                        self._watchdog(name, position, elapsed)))
-                for future in futures:
-                    result = future.result()
+                    label = (
+                        f"{driver} ({index}) (引き継ぎ)"
+                        if driver_totals[driver] > 1
+                        else f"{driver} (引き継ぎ)"
+                    )
+                    futures.append((
+                        driver, entry[1].timeout, label,
+                        pool.submit(run_adopted, runner, entry, driver, index, label),
+                    ))
+                for driver, timeout, label, future in futures:
+                    try:
+                        result = future.result()
+                    except Exception as error:  # noqa: BLE001 - 1本の失敗で全体を止めない
+                        logger.exception("%s の引き継ぎに失敗しました。", label)
+                        results.append(CaptureResult(
+                            driver=driver,
+                            started=datetime.now(), finished=datetime.now(),
+                            exit_code=None, timeout=timeout, adopted=True,
+                            detail=f"エラーで終了しました: {error}",
+                        ))
+                        continue
                     self.history.apply_report(result.driver, result.report)
                     results.append(result)
         finally:
             self.busy = False
             self._runners = []
-            self._active.clear()
+            with self._lock:
+                self._active.clear()
 
         self.last_round = results
         self.last_finished = datetime.now()

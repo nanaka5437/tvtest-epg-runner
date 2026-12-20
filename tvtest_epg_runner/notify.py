@@ -79,13 +79,21 @@ class AddonNotifier:
             response = requests.get(
                 f"{self.url}{SERVICES_PATH}", headers=headers, timeout=self.timeout)
             response.raise_for_status()
-            services = response.json().get("services", [])
-        except (requests.RequestException, ValueError) as error:
+            body = response.json()
+            if not isinstance(body, dict):
+                raise ValueError("JSON のルートがオブジェクトではありません")
+            services = body.get("services", [])
+            if not isinstance(services, list):
+                raise ValueError("services が配列ではありません")
+        except (requests.RequestException, ValueError, TypeError) as error:
             self._warn("EPG 共有サーバの状況を取得できません: %s", error)
             return {}
 
+        self._warned = False
         times = {}
         for service in services:
+            if not isinstance(service, dict):
+                continue
             try:
                 key = (
                     int(service["nid"]), int(service["tsid"]), int(service["sid"]))
