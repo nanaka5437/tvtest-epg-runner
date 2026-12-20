@@ -17,11 +17,38 @@ from .util import format_duration
 logger = logging.getLogger("tvtest_epg_runner")
 
 
+def _resolve_log_level(level_name):
+    level = getattr(logging, str(level_name).upper(), None)
+    return level if isinstance(level, int) else logging.INFO
+
+
+def _show_error_dialog(message):
+    """Show a native Win32 dialog when running without a console (pythonw / exe)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        MB_OK = 0x0
+        MB_ICONERROR = 0x10
+        ctypes.windll.user32.MessageBoxW(
+            None, message, "TVTest EPG Runner", MB_OK | MB_ICONERROR,
+        )
+    except Exception:
+        pass
+
+
 def setup_logging(config, console=True):
     root = logging.getLogger()
-    root.setLevel(getattr(logging, config.log_level, logging.INFO))
+    root.setLevel(_resolve_log_level(config.log_level))
     formatter = logging.Formatter(
         "%(asctime)s %(levelname)-7s %(message)s", datefmt="%Y/%m/%d %H:%M:%S")
+
+    for existing in list(root.handlers):
+        root.removeHandler(existing)
+        try:
+            existing.close()
+        except Exception:
+            pass
 
     os.makedirs(os.path.dirname(os.path.abspath(config.log_file)), exist_ok=True)
     file_handler = logging.handlers.RotatingFileHandler(
@@ -29,7 +56,7 @@ def setup_logging(config, console=True):
     file_handler.setFormatter(formatter)
     root.addHandler(file_handler)
 
-    if console:
+    if console and sys.stderr is not None:
         stream = logging.StreamHandler()
         stream.setFormatter(formatter)
         root.addHandler(stream)
@@ -48,13 +75,16 @@ def run_once(scheduler, drivers):
     if not results:
         return 1
 
-    print()
-    for result in results:
-        print(f"{result.driver}: {result.text} ({format_duration(result.elapsed)})")
+    if sys.stdout is not None:
+        print()
+        for result in results:
+            print(f"{result.driver}: {result.text} ({format_duration(result.elapsed)})")
 
+    if any(not result.ok and not result.skipped for result in results):
+        return 3
     if any(result.skipped for result in results):
         return 2
-    return 0 if all(result.ok for result in results) else 3
+    return 0
 
 
 def main(argv=None):
@@ -73,7 +103,11 @@ def main(argv=None):
     try:
         config = config_module.load(args.config)
     except config_module.ConfigError as error:
-        print(f"設定エラー: {error}", file=sys.stderr)
+        message = f"設定エラー: {error}"
+        if sys.stderr is not None:
+            print(message, file=sys.stderr)
+        elif args.once is None and not args.check:
+            _show_error_dialog(message)
         return 1
 
     setup_logging(config, console=args.once is not None or args.check)
@@ -88,24 +122,28 @@ def main(argv=None):
     # 二重に立ち、走行中の取得を両方が監視してしまう。
     mutex = winevent.acquire_single_instance()
     if mutex is None:
-        print(
-            "TVTest EPG Runner は既に起動しています。"
-            "トレイのメニューから操作してください。", file=sys.stderr)
+        if sys.stderr is not None:
+            print(
+                "TVTest EPG Runner は既に起動しています。"
+                "トレイのメニューから操作してください。", file=sys.stderr)
         return 1
 
-    if args.once is not None:
-        return run_once(scheduler, args.once)
-
-    from .syncserver import SyncServer
-    from .ui.app import TrayApplication
-
-    logger.info("TVTest EPG Runner を開始します。(設定 %s)", config.path)
-    server = SyncServer(config.server)
-    server.start()
     try:
-        return TrayApplication(scheduler, config, server).run()
+        if args.once is not None:
+            return run_once(scheduler, args.once)
+
+        from .syncserver import SyncServer
+        from .ui.app import TrayApplication
+
+        logger.info("TVTest EPG Runner を開始します。(設定 %s)", config.path)
+        server = SyncServer(config.server)
+        server.start()
+        try:
+            return TrayApplication(scheduler, config, server).run()
+        finally:
+            server.stop()
     finally:
-        server.stop()
+        winevent._kernel32.CloseHandle(mutex)
 
 
 def check(scheduler, config):

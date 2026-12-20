@@ -321,3 +321,63 @@ class CaptureRunnerTest(unittest.TestCase):
             runner = CaptureRunner(state_path=state_path)
             self.assertIsNone(runner.find_adoptable())
             self.assertFalse(os.path.exists(state_path))
+class MainAndAutostartTest(unittest.TestCase):
+    def test_run_once_prefers_failure_exit_code_over_skipped(self):
+        from tvtest_epg_runner import __main__ as main_module
+        from tvtest_epg_runner.capture import CaptureResult
+
+        now = datetime.now()
+        scheduler = Mock()
+        scheduler.config = Config(exe="TVTest.exe", drivers=[DriverConfig("A.dll"), DriverConfig("B.dll")])
+        scheduler.adopt_pending.return_value = []
+        scheduler.run_round.return_value = [
+            CaptureResult(driver="A.dll", started=now, finished=now, exit_code=None, timeout=0, skipped="予約あり"),
+            CaptureResult(driver="B.dll", started=now, finished=now, exit_code=3, timeout=60),
+        ]
+        self.assertEqual(main_module.run_once(scheduler, []), 3)
+
+    def test_setup_logging_handles_none_stderr(self):
+        import logging
+        import os
+        from tvtest_epg_runner import __main__ as main_module
+
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Config(exe="TVTest.exe", log_file=os.path.join(directory, "runner.log"), log_level="BASIC_FORMAT")
+            root = logging.getLogger()
+            old_handlers = list(root.handlers)
+            old_level = root.level
+            try:
+                with patch.object(main_module.sys, "stderr", None):
+                    main_module.setup_logging(cfg, console=True)
+                self.assertEqual(root.level, logging.INFO)
+                self.assertEqual(len(root.handlers), 1)
+            finally:
+                for handler in list(root.handlers):
+                    root.removeHandler(handler)
+                    handler.close()
+                for handler in old_handlers:
+                    root.addHandler(handler)
+                root.setLevel(old_level)
+
+    def test_autostart_apply_false_deletes_stale_entry(self):
+        from tvtest_epg_runner import autostart
+
+        with patch.object(autostart, "disable", return_value=True) as disable:
+            self.assertTrue(autostart.apply(False))
+            disable.assert_called_once()
+
+    def test_autostart_with_an_old_interpreter_is_kept_and_refreshed(self):
+        from tvtest_epg_runner import autostart
+
+        old = f'"C:\\OldPython\\pythonw.exe" "{autostart.launcher_path()}"'
+        with patch.object(autostart, "_registered_value", return_value=old), \
+             patch.object(autostart, "enable") as enable:
+            self.assertTrue(autostart.is_enabled())
+            self.assertTrue(autostart.apply(True))
+            enable.assert_called_once_with()
+
+        with patch.object(autostart, "_registered_value",
+                          return_value=autostart.command()), \
+             patch.object(autostart, "enable") as enable:
+            self.assertFalse(autostart.apply(True))
+            enable.assert_not_called()
