@@ -49,9 +49,9 @@ class CaptureHistory:
     def _save(self):
         if not self.path:
             return
+        temporary = self.path + ".new"
         try:
             os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-            temporary = self.path + ".new"
             with open(temporary, "w", encoding="utf-8") as file:
                 json.dump(
                     {"saved_at": _now_text(), "drivers": self._drivers},
@@ -59,6 +59,10 @@ class CaptureHistory:
                 )
             os.replace(temporary, self.path)
         except OSError as error:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
             logger.warning("取得履歴を保存できません: %s", error)
 
     def _entry(self, driver, key):
@@ -82,10 +86,11 @@ class CaptureHistory:
         with self._lock:
             for entry in entries:
                 record = self._entry(driver, entry["key"])
-                record["attempted_at"] = _text(entry["time"])
+                stamp = _text(entry["time"])
+                record["attempted_at"] = max(record.get("attempted_at", ""), stamp)
                 record["seconds"] = entry["seconds"]
                 if entry["complete"]:
-                    record["captured_at"] = _text(entry["time"])
+                    record["captured_at"] = max(record.get("captured_at", ""), stamp)
             self._save()
 
     def mark_captured(self, driver, groups, when=None):
@@ -105,10 +110,12 @@ class CaptureHistory:
     # -- 参照 --------------------------------------------------------------
 
     def attempted_at(self, driver, group):
-        return _time(self._drivers.get(driver, {}).get(group.key, {}).get("attempted_at"))
+        with self._lock:
+            return _time(self._drivers.get(driver, {}).get(group.key, {}).get("attempted_at"))
 
     def captured_at(self, driver, group):
-        return _time(self._drivers.get(driver, {}).get(group.key, {}).get("captured_at"))
+        with self._lock:
+            return _time(self._drivers.get(driver, {}).get(group.key, {}).get("captured_at"))
 
     def order(self, driver, groups, freshness=None):
         """The groups, least recently touched first.
@@ -119,25 +126,27 @@ class CaptureHistory:
         """
         freshness = freshness or {}
 
-        def key(group):
-            seen = self.attempted_at(driver, group)
-            elsewhere = freshness.get((driver, group.key), DISTANT_PAST)
-            return (max(seen, elsewhere), group.space, group.channel)
+        with self._lock:
+            def key(group):
+                seen = self.attempted_at(driver, group)
+                elsewhere = freshness.get((driver, group.key), DISTANT_PAST)
+                return (max(seen, elsewhere), group.space, group.channel)
 
-        return sorted(groups, key=key)
+            return sorted(groups, key=key)
 
     def estimate_seconds(self, driver, group):
         """How long this group is likely to take, from what it took before."""
-        record = self._drivers.get(driver, {}).get(group.key, {})
-        seconds = record.get("seconds")
-        if isinstance(seconds, int) and seconds > 0:
-            return seconds
+        with self._lock:
+            record = self._drivers.get(driver, {}).get(group.key, {})
+            seconds = record.get("seconds")
+            if isinstance(seconds, int) and seconds > 0:
+                return seconds
 
-        measured = [
-            entry["seconds"]
-            for entry in self._drivers.get(driver, {}).values()
-            if isinstance(entry.get("seconds"), int) and entry["seconds"] > 0
-        ]
+            measured = [
+                entry["seconds"]
+                for entry in self._drivers.get(driver, {}).values()
+                if isinstance(entry.get("seconds"), int) and entry["seconds"] > 0
+            ]
         if measured:
             measured.sort()
             return measured[len(measured) // 2]
@@ -146,8 +155,9 @@ class CaptureHistory:
 
     def summary(self, driver, groups):
         """(captured, total) for the tray and the log."""
-        captured = sum(
-            1 for group in groups if self.captured_at(driver, group) > DISTANT_PAST)
+        with self._lock:
+            captured = sum(
+                1 for group in groups if self.captured_at(driver, group) > DISTANT_PAST)
         return captured, len(groups)
 
 
@@ -160,9 +170,12 @@ def _text(when):
 
 
 def _time(text):
-    if not text:
+    if not isinstance(text, str) or not text:
         return DISTANT_PAST
     try:
-        return datetime.fromisoformat(text)
-    except ValueError:
+        parsed = datetime.fromisoformat(text)
+    except (ValueError, TypeError):
         return DISTANT_PAST
+    if parsed.tzinfo is not None:
+        return parsed.astimezone().replace(tzinfo=None)
+    return parsed

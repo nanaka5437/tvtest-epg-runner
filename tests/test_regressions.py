@@ -205,6 +205,106 @@ class SchedulerRegressionTest(unittest.TestCase):
         self.assertEqual(self.scheduler.history.order('A.dll', [a, other], freshness),
                          [a, other])
 
+    def test_case_insensitive_bondriver_matching_protects_recording(self):
+        from tvtest_epg_runner.edcb import Reservation
+        now = datetime.now()
+        self.scheduler.edcb.enum_tuner_reserve = Mock(return_value=(
+            [Reservation(
+                id="1", title="録画中", start=now - timedelta(minutes=5),
+                end=now + timedelta(minutes=30), tuner_id="0",
+                tuner_name="BONDRIVER_TEST.DLL",
+            )],
+            {"BONDRIVER_TEST.DLL": 1},
+        ))
+        window, blocker = self.scheduler.free_window("BonDriver_Test.dll", now)
+        self.assertEqual(window, 0)
+        self.assertIsNotNone(blocker)
+
+    def test_min_window_zero_still_skips_when_window_is_zero(self):
+        self.config.drivers = [DriverConfig("BonDriver_Test.dll", min_window=0)]
+        self.scheduler.free_window = Mock(return_value=(0, None))
+        jobs, skipped = self.scheduler._plan(self.config.drivers[0])
+        self.assertEqual(jobs, [])
+        self.assertIsNotNone(skipped)
+
+    def test_reconfigure_defers_while_busy(self):
+        from datetime import time as clock_time
+        self.config.drivers = [DriverConfig("BonDriver_Test.dll")]
+        self.scheduler.busy = True
+        new_config = Config(
+            exe=self.config.exe,
+            drivers=[DriverConfig("BonDriver_New.dll")],
+            times=[clock_time(5, 0)],
+            state_dir=self.config.state_dir,
+            history_file=self.config.history_file,
+        )
+        self.scheduler.reconfigure(new_config)
+        self.assertEqual(self.scheduler.config.drivers[0].name, "BonDriver_Test.dll")
+        self.scheduler.busy = False
+        self.scheduler._apply_pending()
+        self.assertEqual(self.scheduler.config.drivers[0].name, "BonDriver_New.dll")
+
+    def test_adopt_pending_continues_after_single_failure(self):
+        from tvtest_epg_runner.capture import CaptureRequest, CaptureResult
+
+        bad_runner = Mock(state_path="capture-A.dll-1.json")
+        bad_runner.adopt.side_effect = RuntimeError("boom")
+        good_runner = Mock(state_path="capture-A.dll-2.json")
+        now = datetime.now()
+        good_result = CaptureResult(
+            driver="A.dll", started=now, finished=now, exit_code=0,
+            timeout=60, adopted=True,
+        )
+        good_runner.adopt.return_value = good_result
+        req = CaptureRequest(driver="A.dll", timeout=60, exe="TVTest.exe")
+        self.scheduler._adoptable = [
+            (bad_runner, (Mock(), req, now)),
+            (good_runner, (Mock(), req, now)),
+        ]
+        results = self.scheduler.adopt_pending()
+        self.assertEqual(len(results), 2)
+        self.assertIsNone(results[0].exit_code)
+        self.assertEqual(results[1].exit_code, 0)
+
+    def test_edcb_unexpected_xml_root_raises_unavailable(self):
+        from tvtest_epg_runner.edcb import EdcbClient
+        client = EdcbClient("http://127.0.0.1:5510")
+        response = Mock(content=b"<error>bad</error>")
+        response.raise_for_status = Mock()
+        with patch("tvtest_epg_runner.edcb.requests.get", return_value=response):
+            with self.assertRaises(EdcbUnavailable):
+                client.enum_tuner_reserve()
+
+    def test_history_apply_report_does_not_regress_timestamps(self):
+        group = ChannelGroup(0, 4, [Service("NHK", 1, 1, 1)])
+        newer = datetime(2026, 10, 1, 12, 0, 0)
+        older = datetime(2026, 10, 1, 10, 0, 0)
+        self.scheduler.history.mark_captured("A.dll", [group], newer)
+        self.scheduler.history.apply_report("A.dll", [
+            {"key": "0:4", "time": older, "complete": True, "seconds": 50},
+        ])
+        self.assertEqual(self.scheduler.history.captured_at("A.dll", group), newer)
+        self.assertEqual(self.scheduler.history.attempted_at("A.dll", group), newer)
+
+    def test_notifier_handles_non_dict_json_and_resets_warned(self):
+        from tvtest_epg_runner.config import AddonConfig
+        from tvtest_epg_runner.notify import AddonNotifier
+
+        notifier = AddonNotifier(AddonConfig(url="http://example", timeout=5))
+        bad_resp = Mock()
+        bad_resp.raise_for_status = Mock()
+        bad_resp.json.return_value = ["unexpected"]
+        with patch("tvtest_epg_runner.notify.requests.get", return_value=bad_resp):
+            self.assertEqual(notifier.fetch_service_times(), {})
+        self.assertTrue(notifier._warned)
+
+        good_resp = Mock()
+        good_resp.raise_for_status = Mock()
+        good_resp.json.return_value = {"services": []}
+        with patch("tvtest_epg_runner.notify.requests.get", return_value=good_resp):
+            self.assertEqual(notifier.fetch_service_times(), {})
+        self.assertFalse(notifier._warned)
+
 
 class ServerStartupTest(unittest.TestCase):
     def test_second_port_failure_closes_unstarted_server(self):

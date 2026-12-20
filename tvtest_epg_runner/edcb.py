@@ -78,6 +78,9 @@ class EdcbClient:
         except (requests.RequestException, ElementTree.ParseError) as error:
             raise EdcbUnavailable(str(error)) from error
 
+        if root.tag != "entry":
+            raise EdcbUnavailable(f"予期しない XML 応答です: <{root.tag}>")
+
         reservations = []
         tuner_counts = {}
 
@@ -131,6 +134,13 @@ class EdcbClient:
         )
 
 
+def tuner_count_for(counts, driver):
+    """Look up EDCB's tuner count for ``driver`` case-insensitively."""
+    target = driver.lower()
+    matched = [count for name, count in counts.items() if name.lower() == target]
+    return sum(matched) if matched else None
+
+
 def free_until(reservations, tuner_count, driver, since, guard=0, horizon=24 * 3600,
                needed=1):
     """How long ``driver`` keeps ``needed`` tuners free, and what takes them.
@@ -144,9 +154,11 @@ def free_until(reservations, tuner_count, driver, since, guard=0, horizon=24 * 3
     if tuner_count < needed:
         return 0, None
 
+    target = driver.lower()
     limit = since + timedelta(seconds=horizon)
     upcoming = sorted(
-        (r for r in reservations if r.tuner_name == driver and r.end > since and r.start < limit),
+        (r for r in reservations
+         if r.tuner_name.lower() == target and r.end > since and r.start < limit),
         key=lambda r: r.start,
     )
 
