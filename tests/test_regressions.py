@@ -277,3 +277,19 @@ class MainAndAutostartTest(unittest.TestCase):
         with patch.object(autostart, "disable", return_value=True) as disable:
             self.assertTrue(autostart.apply(False))
             disable.assert_called_once()
+
+    def test_autostart_with_an_old_interpreter_is_kept_and_refreshed(self):
+        from tvtest_epg_runner import autostart
+
+        old = f'"C:\\OldPython\\pythonw.exe" "{autostart.launcher_path()}"'
+        with patch.object(autostart, "_registered_value", return_value=old), \
+             patch.object(autostart, "enable") as enable:
+            self.assertTrue(autostart.is_enabled())
+            self.assertTrue(autostart.apply(True))
+            enable.assert_called_once_with()
+
+        with patch.object(autostart, "_registered_value",
+                          return_value=autostart.command()), \
+             patch.object(autostart, "enable") as enable:
+            self.assertFalse(autostart.apply(True))
+            enable.assert_not_called()

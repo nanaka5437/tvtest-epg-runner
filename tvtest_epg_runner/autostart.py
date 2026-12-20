@@ -67,7 +67,15 @@ def is_enabled():
     value = _registered_value()
     if value is None:
         return False
-    return value.strip().lower() == command().strip().lower()
+    # Python の場所が変わっただけなら登録は残っている。無効と見せると、
+    # 設定を保存しただけで登録が消えてしまう。
+    return launcher_path().lower() in value.lower()
+
+
+def _is_current():
+    """True when the entry is exactly what :func:`enable` would write."""
+    value = _registered_value()
+    return value is not None and value.strip().lower() == command().lower()
 
 
 def enable():
@@ -91,7 +99,7 @@ def disable():
 def apply(enabled):
     """Make the logon entry match ``enabled``; returns True when it changed."""
     if enabled:
-        if is_enabled():
+        if _is_current():
             return False
         enable()
         return True
