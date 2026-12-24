@@ -8,6 +8,7 @@ channel — is the unit the work is divided into.
 from __future__ import annotations
 
 import codecs
+import csv
 import logging
 import os
 from dataclasses import dataclass, field
@@ -80,7 +81,8 @@ def load_groups(path):
         if not line or line.startswith(";") or line.startswith("#"):
             continue
 
-        fields = line.split(",")
+        # TVTest は「,」などを含む名称を "..." で囲んで書き出す
+        fields = next(csv.reader([line]))
         if len(fields) < 3:
             continue
 
