@@ -44,10 +44,13 @@ def interpreter_path():
     return executable
 
 
-def command():
-    if is_frozen():
-        return f'"{launcher_path()}"'
-    return f'"{interpreter_path()}" "{launcher_path()}"'
+def command(config_path=None):
+    line = f'"{launcher_path()}"'
+    if not is_frozen():
+        line = f'"{interpreter_path()}" {line}'
+    if config_path:
+        line += f' -c "{os.path.abspath(config_path)}"'
+    return line
 
 
 def _registered_value():
@@ -72,18 +75,18 @@ def is_enabled():
     return launcher_path().lower() in value.lower()
 
 
-def _is_current():
+def _is_current(config_path):
     """True when the entry is exactly what :func:`enable` would write."""
     value = _registered_value()
-    return value is not None and value.strip().lower() == command().lower()
+    return value is not None and value.strip().lower() == command(config_path).lower()
 
 
-def enable():
+def enable(config_path=None):
     if not os.path.isfile(launcher_path()):
         raise OSError(f"起動用のファイルがありません: {launcher_path()}")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-        winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, command())
-    logger.info("ログオン時に起動するようにしました。(%s)", command())
+        winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, command(config_path))
+    logger.info("ログオン時に起動するようにしました。(%s)", command(config_path))
 
 
 def disable():
@@ -96,11 +99,14 @@ def disable():
     return True
 
 
-def apply(enabled):
+def apply(enabled, config_path=None):
     """Make the logon entry match ``enabled``; returns True when it changed."""
     if enabled:
-        if _is_current():
+        if _is_current(config_path):
             return False
-        enable()
+        if config_path:
+            enable(config_path)
+        else:
+            enable()
         return True
     return disable()

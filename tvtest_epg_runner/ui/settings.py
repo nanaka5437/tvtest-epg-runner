@@ -786,7 +786,7 @@ class SettingsDialog(QDialog):
 
         # 自動起動は OS 側の設定なので、設定ファイルとは別に反映する
         try:
-            if autostart.apply(self.autostart_check.isChecked()):
+            if autostart.apply(self.autostart_check.isChecked(), self.saved_config.path):
                 logger.info(
                     "自動起動を%sにしました。",
                     "有効" if self.autostart_check.isChecked() else "無効")
