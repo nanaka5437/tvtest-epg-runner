@@ -196,6 +196,14 @@ class SettingsDialogTest(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         return dialog
 
+    def test_every_accepted_log_level_survives_the_dialog(self):
+        from tvtest_epg_runner.config import _VALID_LOG_LEVELS
+
+        for level in sorted(_VALID_LOG_LEVELS):
+            with self.subTest(level=level):
+                self.assertEqual(
+                    self.make_dialog(log_level=level).log_level.currentText(), level)
+
     def test_every_schedule_disables_times_box_on_load(self):
         dialog = self.make_dialog(every=3600)
         self.assertFalse(dialog.times_radio.isChecked())

@@ -96,7 +96,7 @@ class SettingsDialog(QDialog):
         form.addRow("", QLabel("/epgcaptureexit と /epgcapturetimeout は自動で付きます。"))
 
         self.log_level = QComboBox()
-        self.log_level.addItems(["DEBUG", "INFO", "WARNING", "ERROR"])
+        self.log_level.addItems(["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"])
         form.addRow("ログの詳しさ", self.log_level)
 
         self.log_file_edit = QLineEdit()
