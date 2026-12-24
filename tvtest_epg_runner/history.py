@@ -83,11 +83,31 @@ class CaptureHistory:
     # -- 記録 --------------------------------------------------------------
 
     def mark_attempted(self, driver, groups, when=None):
-        """Note that a capture was pointed at these groups."""
+        """Note that a capture was pointed at these groups.
+
+        Returns what was recorded before, for :meth:`restore_attempted`.
+        """
         when = when or datetime.now()
+        previous = {}
         with self._lock:
             for group in groups:
-                self._entry(driver, group.key)["attempted_at"] = _text(when)
+                record = self._entry(driver, group.key)
+                previous[group.key] = record.get("attempted_at")
+                record["attempted_at"] = _text(when)
+            self._save()
+        return previous
+
+    def restore_attempted(self, driver, previous):
+        """Take back :meth:`mark_attempted` for groups that were never visited."""
+        if not previous:
+            return
+        with self._lock:
+            for key, stamp in previous.items():
+                record = self._entry(driver, key)
+                if stamp is None:
+                    record.pop("attempted_at", None)
+                else:
+                    record["attempted_at"] = stamp
             self._save()
 
     def apply_report(self, driver, entries):
