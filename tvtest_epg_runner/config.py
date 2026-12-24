@@ -141,6 +141,12 @@ def load(path=None):
             channels=str(entry.get("channels", "")).strip(),
             idle=_duration(entry.get("idle"), 0, f"[[driver]] ({name}) の idle", minimum=0),
         ))
+    active_names = set()
+    for driver in drivers:
+        if driver.enabled:
+            if driver.name.lower() in active_names:
+                raise ConfigError(f"有効なドライバーが重複しています: {driver.name}")
+            active_names.add(driver.name.lower())
     if not drivers:
         raise ConfigError("[[driver]] を少なくとも1つ指定してください。")
 
