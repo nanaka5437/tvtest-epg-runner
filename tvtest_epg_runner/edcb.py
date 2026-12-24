@@ -96,6 +96,9 @@ class EdcbClient:
                 # named "チューナー不足".  They are already failing, so holding a
                 # tuner back for them would not help anybody.
                 continue
+            if not tuner_id or not tuner_name:
+                # 塞がっている本数は ID で数えるので、欠けていると空きを判断できない
+                unusable.add(tuner_name.lower())
             tuner_counts[tuner_name] = tuner_counts.get(tuner_name, 0) + 1
             for info in tuner.iter("reserveinfo"):
                 try:
@@ -191,7 +194,7 @@ def free_until(reservations, tuner_count, driver, since, guard=0, horizon=24 * 3
     # tuner instance of this driver is taken.
     for candidate in upcoming:
         moment = max(candidate.start, since)
-        busy = sum(1 for r in upcoming if r.start <= moment < r.end)
+        busy = len({r.tuner_id for r in upcoming if r.start <= moment < r.end})
         if busy > tuner_count - needed:
             seconds = int((candidate.start - since).total_seconds()) - guard
             return max(0, seconds), candidate
