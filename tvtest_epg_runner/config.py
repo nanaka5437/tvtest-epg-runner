@@ -101,11 +101,15 @@ def load(path=None):
     if not os.path.isfile(path):
         raise ConfigError(f"設定ファイルがありません: {path}")
 
-    with open(path, "rb") as handle:
-        try:
-            data = tomllib.load(handle)
-        except tomllib.TOMLDecodeError as error:
-            raise ConfigError(f"設定ファイルを読めません: {error}") from error
+    try:
+        # メモ帳などが付ける BOM は読み飛ばす
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = tomllib.loads(handle.read())
+    except UnicodeDecodeError as error:
+        raise ConfigError(
+            f"設定ファイルの文字コードが UTF-8 ではありません: {path}") from error
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ConfigError(f"設定ファイルを読めません: {error}") from error
 
     tvtest = data.get("tvtest", {})
     if not isinstance(tvtest, dict):
