@@ -100,17 +100,22 @@ def main(argv=None):
         help="設定と EDCB への接続を確認して終了します。")
     args = parser.parse_args(argv)
 
-    try:
-        config = config_module.load(args.config)
-    except config_module.ConfigError as error:
-        message = f"設定エラー: {error}"
+    def fail(message):
         if sys.stderr is not None:
             print(message, file=sys.stderr)
         elif args.once is None and not args.check:
             _show_error_dialog(message)
         return 1
 
-    setup_logging(config, console=args.once is not None or args.check)
+    try:
+        config = config_module.load(args.config)
+    except config_module.ConfigError as error:
+        return fail(f"設定エラー: {error}")
+
+    try:
+        setup_logging(config, console=args.once is not None or args.check)
+    except OSError as error:
+        return fail(f"ログを書き込めません: {config.log_file}\n{error}")
 
     scheduler = Scheduler(config)
 
