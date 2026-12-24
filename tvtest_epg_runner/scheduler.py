@@ -348,14 +348,15 @@ class Scheduler:
                 idle=job.driver.idle,
                 report_path=self._report_path(job.driver.name, job.index),
             )
+            previous = {}
             if job.groups:
-                self.history.mark_attempted(job.driver.name, job.groups)
+                previous = self.history.mark_attempted(job.driver.name, job.groups)
             result = job.runner.run(
                 request,
                 watchdog=lambda elapsed: self._watchdog(
                     job.driver.name, job.index, elapsed),
             )
-            self._record(job, result)
+            self._record(job, result, previous)
             return result
         finally:
             self._deactivate(job.label)
@@ -372,8 +373,15 @@ class Scheduler:
             return ""
         return driver.channels
 
-    def _record(self, job, result):
+    def _record(self, job, result, previous=None):
         """Fold what happened back into the history."""
+        if previous and (result.cancelled or result.exit_code is None):
+            # 起動できなかったか途中で止めたなら、回っていないチャンネルを
+            # 取得したばかりとは扱わない。最後まで動いた場合は、選局できない
+            # チャンネルも報告に出ないので、先頭に居座らないよう印を残す。
+            visited = {entry["key"] for entry in result.report}
+            self.history.restore_attempted(job.driver.name, {
+                key: stamp for key, stamp in previous.items() if key not in visited})
         self.history.apply_report(job.driver.name, result.report)
         if result.ok and job.groups:
             # 完了したなら、TVTest が1回にまとめたチャンネルも回り終えている
