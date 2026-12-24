@@ -36,7 +36,11 @@ class AddonNotifier:
             "finished": datetime.now().astimezone().isoformat(timespec="seconds"),
             "captures": [result.as_dict() for result in results],
         }
-        headers = {"X-EPG-Source": self.name}
+        # The server reads the name from JSON. HTTP headers cannot carry
+        # arbitrary Unicode, so only include the source hint for safe ASCII.
+        headers = {}
+        if self.name.isascii() and self.name.isprintable() and self.name.strip():
+            headers["X-EPG-Source"] = self.name.strip()
         if self.token:
             headers["X-EPG-Token"] = self.token
 
