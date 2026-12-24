@@ -216,7 +216,10 @@ class CaptureRunner:
             self._clear_state()
             return None
 
-        if process.poll() is not None or not _same_file(process.image_path, request.exe):
+        if (process.poll() is not None
+                or not state.get("creation_time")
+                or process.creation_time != state["creation_time"]
+                or not _same_file(process.image_path, request.exe)):
             # The pid has been reused, or that capture is already over.
             process.close()
             self._clear_state()
@@ -310,8 +313,21 @@ class CaptureRunner:
     def _write_state(self, request, pid, started):
         if not self.state_path:
             return
+        try:
+            process = winevent.AttachedProcess(pid)
+        except LookupError as error:
+            logger.warning("実行中の状態を保存できません: %s", error)
+            return
+        try:
+            creation_time = process.creation_time
+        finally:
+            process.close()
+        if creation_time is None:
+            logger.warning("プロセスの作成時刻を取得できません: %s", pid)
+            return
         data = {
             "pid": pid,
+            "creation_time": creation_time,
             "driver": request.driver,
             "timeout": request.timeout,
             "exe": request.exe,
