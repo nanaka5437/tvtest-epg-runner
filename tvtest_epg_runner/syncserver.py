@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 import sys
 import threading
 
@@ -51,6 +52,20 @@ def load_module():
     return server
 
 
+def _in_use(port):
+    """True when something on this machine already answers on ``port``.
+
+    http.server sets SO_REUSEADDR, and with it Windows lets a second listener
+    bind an occupied port without an error.  Turning it off instead would make
+    a restart fail while clients of the previous server are still connected.
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
 class SyncServer:
     """The sync server, started and stopped with the tray application."""
 
@@ -87,6 +102,12 @@ class SyncServer:
                 self.config.api_port,
             )
             return False
+
+        for port in (self.config.api_port, self.config.ui_port):
+            if port > 0 and _in_use(port):
+                logger.error(
+                    "EPG 共有サーバを開始できません: ポート %d は既に使われています", port)
+                return False
 
         try:
             module = load_module()
