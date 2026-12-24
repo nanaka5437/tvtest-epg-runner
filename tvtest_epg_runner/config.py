@@ -169,7 +169,7 @@ def load(path=None):
         raise ConfigError("[edcb] の形式が不正です。")
     edcb = EdcbConfig(
         enabled=_boolean(edcb_data, "enabled", True, "[edcb]"),
-        url=edcb_data.get("url", EdcbConfig.url),
+        url=_string_value(edcb_data, "url", EdcbConfig.url, "[edcb]"),
         guard=_duration(edcb_data.get("guard"), EdcbConfig.guard, "[edcb] の guard", minimum=0),
         poll=_duration(edcb_data.get("poll"), EdcbConfig.poll, "[edcb] の poll", minimum=1),
         timeout=_duration(edcb_data.get("timeout"), EdcbConfig.timeout, "[edcb] の timeout", minimum=1),
@@ -234,16 +234,16 @@ def load(path=None):
     if not isinstance(addon_data, dict):
         raise ConfigError("[addon] の形式が不正です。")
     addon = AddonConfig(
-        url=addon_data.get("url", ""),
-        token=addon_data.get("token", ""),
-        name=addon_data.get("name", AddonConfig.name),
+        url=_string_value(addon_data, "url", "", "[addon]"),
+        token=str(addon_data.get("token", "")),
+        name=str(addon_data.get("name", AddonConfig.name)),
         timeout=_duration(addon_data.get("timeout"), AddonConfig.timeout, "[addon] の timeout", minimum=1),
     )
 
     log_data = data.get("log", {})
     if not isinstance(log_data, dict):
         raise ConfigError("[log] の形式が不正です。")
-    log_file = log_data.get("file") or os.path.join(
+    log_file = _string_value(log_data, "file", "", "[log]") or os.path.join(
         os.path.dirname(os.path.abspath(path)), "runner.log")
     log_level = str(log_data.get("level", "INFO")).upper()
     log_level = _LOG_LEVEL_ALIASES.get(log_level, log_level)
@@ -296,6 +296,13 @@ def _boolean(section, key, default, label):
     value = section.get(key, default)
     if not isinstance(value, bool):
         raise ConfigError(f"{label} の {key} は true または false で指定してください。")
+    return value
+
+
+def _string_value(section, key, default, label):
+    value = section.get(key, default)
+    if not isinstance(value, str):
+        raise ConfigError(f"{label} の {key} は文字列で指定してください: {value!r}")
     return value
 
 
