@@ -110,10 +110,11 @@ class EdcbClient:
                 f"{_text(info, 'startDate')} {_text(info, 'startTime')}",
                 "%Y/%m/%d %H:%M:%S",
             )
-            duration = int(_text(info, "duration") or 0)
-        except ValueError:
-            logger.debug("予約の日時を解釈できませんでした: %s", _text(info, "ID"))
-            return None
+            duration = int(_text(info, "duration"))
+            if duration <= 0:
+                raise ValueError("invalid duration")
+        except ValueError as error:
+            raise EdcbUnavailable(f"予約の日時または長さが不正です: {_text(info, 'ID')}") from error
 
         start_margin = self.default_start_margin
         end_margin = self.default_end_margin
@@ -124,11 +125,16 @@ class EdcbClient:
         # A positive margin starts the recording early, so it eats into the
         # time a capture may use.  A negative one is a late start; ignore it
         # rather than pretending the tuner is free for longer than it is.
+        try:
+            end = start + timedelta(seconds=duration + max(0, end_margin))
+            start -= timedelta(seconds=max(0, start_margin))
+        except OverflowError as error:
+            raise EdcbUnavailable(f"予約の日時が範囲外です: {_text(info, 'ID')}") from error
         return Reservation(
             id=_text(info, "ID"),
             title=_text(info, "title"),
-            start=start - timedelta(seconds=max(0, start_margin)),
-            end=start + timedelta(seconds=duration + max(0, end_margin)),
+            start=start,
+            end=end,
             tuner_id=tuner_id,
             tuner_name=tuner_name,
         )
