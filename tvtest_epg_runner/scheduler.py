@@ -416,7 +416,11 @@ class Scheduler:
 
         buckets = self._share_out(driver, parallel, timeout, freshness)
         if self.config.priority.enabled and not self.missing_options and not any(buckets):
-            reason = "取得が新しいチャンネルばかりのため対象がありません"
+            reason = (
+                "取得が新しいチャンネルばかりのため対象がありません"
+                if self._groups_for(driver) else
+                "対象のチャンネルがありません。チャンネルファイルと範囲の指定を確認してください"
+            )
             logger.info("%s をスキップします: %s", driver.name, reason)
             return [], CaptureResult(
                 driver=driver.name, started=started, finished=datetime.now(),
