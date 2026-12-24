@@ -34,6 +34,8 @@ EXIT_TEXT = {
 CANCEL_GRACE = 180
 CLOSE_GRACE = 60
 KILL_GRACE = 15
+# How far past its own time limit TVTest may run before it counts as hung.
+OVERRUN_GRACE = 300
 
 
 @dataclass
@@ -244,7 +246,10 @@ class CaptureRunner:
         cancel_reason = ""
         detail = ""
         exit_code = None
+        timed_out = False
         next_watchdog = time.monotonic()
+        already = max(0, (datetime.now() - started).total_seconds())
+        overrun = next_watchdog - already + request.timeout + OVERRUN_GRACE
         abort_deadline = None
         try:
             while True:
@@ -261,6 +266,11 @@ class CaptureRunner:
                         elapsed = int((datetime.now() - started).total_seconds())
                         reason = watchdog(elapsed)
                         next_watchdog = now_mono + max(1, self.poll)
+
+                if reason is None and not cancelled and time.monotonic() >= overrun:
+                    # 応答しない TVTest を待ち続けると、以後の巡回がすべて止まる
+                    reason = "制限時間を過ぎても TVTest が終了しません"
+                    timed_out = True
 
                 if reason is not None and not cancelled:
                     cancelled = True
@@ -296,8 +306,10 @@ class CaptureRunner:
         result = CaptureResult(
             driver=request.driver, started=started, finished=finished,
             exit_code=exit_code, timeout=request.timeout,
-            cancelled=cancelled, cancel_reason=cancel_reason, adopted=adopted,
-            detail=detail,
+            # 時間切れは誰かが中止したわけではないので、中止とは区別する
+            cancelled=cancelled and not timed_out,
+            cancel_reason="" if timed_out else cancel_reason,
+            adopted=adopted, detail=detail,
             channel_count=request.channel_count,
             report=read_report(request.report_path),
         )
