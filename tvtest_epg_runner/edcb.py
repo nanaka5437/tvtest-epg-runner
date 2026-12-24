@@ -50,6 +50,7 @@ class EdcbClient:
         self.timeout = timeout
         self.default_start_margin = default_start_margin
         self.default_end_margin = default_end_margin
+        self._unusable = set()
 
     def is_stopped(self):
         """True only when EpgTimerSrv is known not to be running.
@@ -67,7 +68,9 @@ class EdcbClient:
         """Return (reservations, tuner_counts).
 
         ``tuner_counts`` maps a BonDriver file name to how many tuner instances
-        EDCB has for it, which is how many recordings it can run at once.
+        EDCB has for it, which is how many recordings it can run at once.  A
+        driver whose data cannot be read counts as having none, so it is held
+        back without losing sight of the other drivers' reservations.
         """
         try:
             response = requests.get(
@@ -83,6 +86,7 @@ class EdcbClient:
 
         reservations = []
         tuner_counts = {}
+        unusable = set()
 
         for tuner in root.iter("tuner"):
             tuner_id = _text(tuner, "tunerID")
@@ -94,9 +98,24 @@ class EdcbClient:
                 continue
             tuner_counts[tuner_name] = tuner_counts.get(tuner_name, 0) + 1
             for info in tuner.iter("reserveinfo"):
-                reservation = self._parse_reservation(info, tuner_id, tuner_name)
+                try:
+                    reservation = self._parse_reservation(info, tuner_id, tuner_name)
+                except ValueError as error:
+                    logger.debug("%s の予約を読めません: %s", tuner_name, error)
+                    unusable.add(tuner_name.lower())
+                    continue
                 if reservation is not None:
                     reservations.append(reservation)
+
+        for name in tuner_counts:
+            if name.lower() in unusable:
+                tuner_counts[name] = 0
+        # 実行中は何度も問い合わせるので、内容が変わったときだけ知らせる
+        if unusable and unusable != self._unusable:
+            logger.warning(
+                "EDCB の情報に読めないものがあるため、空きなしとして扱います: %s",
+                ", ".join(sorted(name or "(名前のないチューナー)" for name in unusable)))
+        self._unusable = unusable
 
         return reservations, tuner_counts
 
@@ -114,7 +133,7 @@ class EdcbClient:
             if duration <= 0:
                 raise ValueError("invalid duration")
         except ValueError as error:
-            raise EdcbUnavailable(f"予約の日時または長さが不正です: {_text(info, 'ID')}") from error
+            raise ValueError(f"予約の日時または長さが不正です: {_text(info, 'ID')}") from error
 
         start_margin = self.default_start_margin
         end_margin = self.default_end_margin
@@ -129,7 +148,7 @@ class EdcbClient:
             end = start + timedelta(seconds=duration + max(0, end_margin))
             start -= timedelta(seconds=max(0, start_margin))
         except OverflowError as error:
-            raise EdcbUnavailable(f"予約の日時が範囲外です: {_text(info, 'ID')}") from error
+            raise ValueError(f"予約の日時が範囲外です: {_text(info, 'ID')}") from error
         return Reservation(
             id=_text(info, "ID"),
             title=_text(info, "title"),
