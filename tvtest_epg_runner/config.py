@@ -136,7 +136,7 @@ def load(path=None):
             name=name,
             timeout=_duration(entry.get("timeout"), 40 * 60, f"[[driver]] ({name}) の timeout", minimum=1),
             min_window=_duration(entry.get("min_window"), 10 * 60, f"[[driver]] ({name}) の min_window", minimum=0),
-            enabled=bool(entry.get("enabled", True)),
+            enabled=_boolean(entry, "enabled", True, "[[driver]]"),
             instances=max(1, _integer(entry.get("instances", 1), f"[[driver]] ({name}) の instances")),
             channels=str(entry.get("channels", "")).strip(),
             idle=_duration(entry.get("idle"), 0, f"[[driver]] ({name}) の idle", minimum=0),
@@ -162,7 +162,7 @@ def load(path=None):
     if not isinstance(edcb_data, dict):
         raise ConfigError("[edcb] の形式が不正です。")
     edcb = EdcbConfig(
-        enabled=bool(edcb_data.get("enabled", True)),
+        enabled=_boolean(edcb_data, "enabled", True, "[edcb]"),
         url=edcb_data.get("url", EdcbConfig.url),
         guard=_duration(edcb_data.get("guard"), EdcbConfig.guard, "[edcb] の guard", minimum=0),
         poll=_duration(edcb_data.get("poll"), EdcbConfig.poll, "[edcb] の poll", minimum=1),
@@ -179,15 +179,15 @@ def load(path=None):
             "[edcb] の default_end_margin",
             minimum=0,
         ),
-        required=bool(edcb_data.get("required", True)),
+        required=_boolean(edcb_data, "required", True, "[edcb]"),
     )
 
     priority_data = data.get("priority", {})
     if not isinstance(priority_data, dict):
         raise ConfigError("[priority] の形式が不正です。")
     priority = PriorityConfig(
-        enabled=bool(priority_data.get("enabled", True)),
-        use_addon=bool(priority_data.get("use_addon", True)),
+        enabled=_boolean(priority_data, "enabled", True, "[priority]"),
+        use_addon=_boolean(priority_data, "use_addon", True, "[priority]"),
         reserve=_duration(priority_data.get("reserve"), PriorityConfig.reserve, "[priority] の reserve", minimum=0),
         min_age=_duration(priority_data.get("min_age"), PriorityConfig.min_age, "[priority] の min_age", minimum=0),
     )
@@ -207,7 +207,7 @@ def load(path=None):
         minimum=0,
         maximum=65535,
     )
-    server_enabled = bool(server_data.get("enabled", False))
+    server_enabled = _boolean(server_data, "enabled", False, "[server]")
     # 使わないサーバの設定で起動を止めない
     if server_enabled and ui_port > 0 and api_port == ui_port:
         raise ConfigError("[server] の api_port と ui_port に同じポートは指定できません。")
@@ -257,7 +257,7 @@ def load(path=None):
         drivers=drivers,
         times=times,
         every=every,
-        run_at_start=bool(schedule.get("run_at_start", False)),
+        run_at_start=_boolean(schedule, "run_at_start", False, "[schedule]"),
         edcb=edcb,
         priority=priority,
         server=server,
@@ -284,6 +284,13 @@ def _duration(value, default, label, *, minimum=0):
     if seconds is not None and seconds < minimum:
         raise ConfigError(f"{label} は {minimum} 秒以上で指定してください。")
     return seconds
+
+
+def _boolean(section, key, default, label):
+    value = section.get(key, default)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{label} の {key} は true または false で指定してください。")
+    return value
 
 
 def _integer(value, label, *, minimum=None, maximum=None):
