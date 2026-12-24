@@ -42,9 +42,20 @@ class CaptureHistory:
             logger.warning("取得履歴を読めません: %s (%s)", self.path, error)
             return
 
-        drivers = data.get("drivers")
-        if isinstance(drivers, dict):
-            self._drivers = drivers
+        drivers = data.get("drivers") if isinstance(data, dict) else None
+        if not isinstance(drivers, dict):
+            logger.warning("取得履歴の形式が不正です: %s", self.path)
+            return
+        for driver, records in drivers.items():
+            if not isinstance(records, dict):
+                continue
+            for key, record in records.items():
+                if not isinstance(record, dict):
+                    continue
+                for field in ("attempted_at", "captured_at"):
+                    if field in record and _time(record[field]) == DISTANT_PAST:
+                        del record[field]
+                self._drivers.setdefault(driver, {})[key] = record
 
     def _save(self):
         if not self.path:
