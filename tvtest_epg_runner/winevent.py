@@ -133,6 +133,11 @@ _kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
 _kernel32.TerminateProcess.restype = wintypes.BOOL
 
 
+_kernel32.GetProcessTimes.argtypes = (
+    wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
+_kernel32.GetProcessTimes.restype = wintypes.BOOL
+
+
 class AttachedProcess:
     """A process this runner did not start, watched like a ``Popen`` would be.
 
@@ -150,6 +155,14 @@ class AttachedProcess:
             False, pid)
         if not self._handle:
             raise LookupError(f"プロセス {pid} を開けません")
+
+    @property
+    def creation_time(self):
+        """Raw Windows FILETIME, independent of wall clock formatting."""
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not _kernel32.GetProcessTimes(self._handle, *(ctypes.byref(t) for t in times)):
+            return None
+        return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
 
     @property
     def image_path(self):
