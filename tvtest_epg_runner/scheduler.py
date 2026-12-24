@@ -8,6 +8,7 @@ time, each in its own TVTest.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -761,4 +762,7 @@ class Scheduler:
 
 
 def _stem(driver):
-    return re.sub(r"[^0-9A-Za-z._-]", "_", driver)
+    if re.fullmatch(r"[0-9A-Za-z._-]+", driver):
+        return driver
+    # Reserve a separate namespace for names that cannot be used verbatim.
+    return "~" + hashlib.sha256(driver.encode("utf-8")).hexdigest()
