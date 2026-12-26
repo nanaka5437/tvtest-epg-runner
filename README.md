@@ -92,7 +92,7 @@ registers the executable itself rather than an interpreter and a script.
 python -m tvtest_epg_runner              # tray application
 python -m tvtest_epg_runner --check      # settings, schedule and free windows
 python -m tvtest_epg_runner --once       # one round, on the console
-python -m tvtest_epg_runner --once BonDriver_dantto4k.dll
+python -m tvtest_epg_runner --once BonDriver_Example.dll
 ```
 
 `--once` exits with 0 when every capture completed, 2 when something was

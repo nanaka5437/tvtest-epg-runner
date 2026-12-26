@@ -10,7 +10,7 @@ extra_args = ["/log"]
 
 # 巡回するチューナーを順番に並べます。上から順に実行します。
 [[driver]]
-name = "BonDriver_dantto4k.dll"
+name = "BonDriver_Example.dll"
 timeout = "40m"      # 1本あたりの取得の制限時間
 min_window = "15m"   # EDCB の予約までこれ未満しか空きがなければスキップ
 instances = 1        # 同時に走らせる本数 (空きチューナー数まで自動で下がる)
